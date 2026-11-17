@@ -13,7 +13,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/coenddt/go-store"
+	gostore "github.com/coenddt/go-store"
 )
 
 // serveDownload GET /{resource}/{id}/file（spec/03 判定顺序第 1 层：未注入 resolver ⇒ 501）。

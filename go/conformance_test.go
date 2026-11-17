@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/coenddt/go-store"
+	gostore "github.com/coenddt/go-store"
 )
 
 // conformanceCase 与 cases/*.json 的格式契约一致。

@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/coenddt/go-store"
+	gostore "github.com/coenddt/go-store"
 )
 
 // adapterError 适配层自身守卫错误（带稳定 code）。

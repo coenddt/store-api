@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/coenddt/go-store"
+	gostore "github.com/coenddt/go-store"
 )
 
 // TestWriteErrorNotFoundIs404 锁定 spec/03 v2 收口：写探针未命中（ERR_NOT_FOUND:）⇒ 404 + not_found。

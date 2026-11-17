@@ -12,7 +12,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/coenddt/go-store"
+	gostore "github.com/coenddt/go-store"
 )
 
 // Options 适配器选项（语义对齐 store-api-node / store-api-py）。
