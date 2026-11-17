@@ -34,3 +34,12 @@ func BenchmarkSplitStoreCode(b *testing.B) {
 		_, _ = splitStoreCode("dial tcp: connection refused")
 	}
 }
+
+// TestAdapterErrorString adapterError.Error() 透传 Message（复检覆盖率补齐：
+// writeError 链路断言走状态码/code，未触达 Error() 字符串化路径）。
+func TestAdapterErrorString(t *testing.T) {
+	e := &adapterError{"NOT_FOUND", "记录不存在", 404}
+	if got := e.Error(); got != "记录不存在" {
+		t.Fatalf("Error() 应透传 Message: %q", got)
+	}
+}
