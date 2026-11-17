@@ -55,12 +55,14 @@ function storeCode(err) {
 }
 
 function invalidBody(message) {
+  /** @type {Error & { code?: string }} */
   const err = new Error(message);
   err.code = 'INVALID_BODY';
   return err;
 }
 
 function notFound(message) {
+  /** @type {Error & { code?: string }} */
   const err = new Error(message);
   err.code = 'NOT_FOUND';
   return err;
@@ -68,24 +70,28 @@ function notFound(message) {
 
 // ── 资源字节上传/下载守卫工厂（spec/03-errors.md） ──
 function emptyBody(message) {
+  /** @type {Error & { code?: string }} */
   const err = new Error(message == null ? '上传请求体为空' : message);
   err.code = 'EMPTY_BODY';
   return err;
 }
 
 function tooLarge(message) {
+  /** @type {Error & { code?: string }} */
   const err = new Error(message == null ? '上传字节体超过上限' : message);
   err.code = 'UPLOAD_TOO_LARGE';
   return err;
 }
 
 function uploadNotConfigured(message) {
+  /** @type {Error & { code?: string }} */
   const err = new Error(message == null ? '未注入 uploadResolver' : message);
   err.code = 'UPLOAD_NOT_CONFIGURED';
   return err;
 }
 
 function fileNotConfigured(message) {
+  /** @type {Error & { code?: string }} */
   const err = new Error(message == null ? '未注入 fileResolver' : message);
   err.code = 'FILE_NOT_CONFIGURED';
   return err;
@@ -119,6 +125,10 @@ const FIXED_CODE_STATUS = {
 /**
  * 稳定前缀型（core 类型级契约，非文案脆弱匹配）：前缀 → status + payload code，
  * message 剥前缀取原文（与 go/rust/py 同语义）。
+ */
+/**
+ * 稳定前缀型错误：[前缀, HTTP 状态, 业务码] 三元组
+ * @type {[string, number, string][]}
  */
 const PREFIX_ERRORS = [
   ['ERR_GQL_PARSE:', 400, 'GQL_PARSE'],

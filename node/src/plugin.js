@@ -30,6 +30,7 @@ function requirePermissionError() {
   try {
     return require('nodejs-store').PermissionError;
   } catch {
+    /** @type {Error & { code?: string }} */
     const err = new Error(
       'store-api-node 需要 PermissionError 类：安装 nodejs-store，或在插件选项传 errors.PermissionError'
     );
@@ -43,6 +44,7 @@ function requireWithScope() {
   try {
     return require('nodejs-store').withScope;
   } catch {
+    /** @type {Error & { code?: string }} */
     const err = new Error('注入 policyProvider 需要 nodejs-store 的 withScope 作用域原语（optional peer）');
     err.code = 'DEPENDENCY_MISSING';
     throw err;
@@ -62,6 +64,7 @@ function fieldPathOf(req, allowed, fileField) {
   const f = req.query && req.query.field;
   if (!(typeof f === 'string' && f !== '')) return fileField;
   if (allowed && !allowed.has(f)) {
+    /** @type {Error & { code?: string }} */
     const err = new Error(
       `field 不在可写字段白名单: ${f}；允许: ${[...allowed].sort().join(', ') || '(无)'}`,
     );
@@ -229,6 +232,7 @@ function attachContextHook(fastify, runtime) {
     } catch (e) {
       // spec/04-context.md：PermissionError ⇒ 403（RBAC 拒绝）；其余 ⇒ 401 CONTEXT_ERROR，message 原样透传
       if (e instanceof PermissionErrorClass) throw e;
+      /** @type {Error & { code?: string }} */
       const err = new Error(e && e.message ? e.message : null);
       err.code = 'CONTEXT_ERROR';
       throw err;
