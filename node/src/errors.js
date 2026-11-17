@@ -42,15 +42,16 @@ function prefixStoreCode(text) {
  * store 错误的分类码：`ERR_*` 稳定前缀（err.code / err.message）优先；
  * 其余保持既有口径（err.code → 类名 → STORE_ERROR），禁吞成通用错误。
  */
+/** 兜底分类码：err.code → 类名 → STORE_ERROR（禁吞成通用错误） */
+function fallbackStoreCode(code, err) {
+  return code || (err && err.name) || 'STORE_ERROR';
+}
+
 function storeCode(err) {
   const raw = typeof err === 'string' ? err : null;
   const code = raw || (err && err.code);
   const message = raw || (err && err.message);
-  return prefixStoreCode(code)
-    || prefixStoreCode(message)
-    || code
-    || (err && err.name)
-    || 'STORE_ERROR';
+  return prefixStoreCode(code) || prefixStoreCode(message) || fallbackStoreCode(code, err);
 }
 
 function invalidBody(message) {
@@ -105,6 +106,64 @@ const GUARD_STATUS = {
 };
 
 /**
+ * 按 err.code 精确查表的固定档（键与 GUARD_STATUS 互不重叠，故相对原判定顺序可交换）：
+ * parser 阶段非法/空 JSON 体与 bodyLimit 抢先拒绝（决策 E1）、CONTEXT_ERROR(401)。
+ */
+const FIXED_CODE_STATUS = {
+  FST_ERR_CTP_INVALID_JSON_BODY: { statusCode: 400, code: 'INVALID_BODY' },
+  FST_ERR_CTP_EMPTY_JSON_BODY: { statusCode: 400, code: 'INVALID_BODY' },
+  FST_ERR_CTP_BODY_TOO_LARGE: { statusCode: 413, code: 'UPLOAD_TOO_LARGE' },
+  CONTEXT_ERROR: { statusCode: 401, code: 'CONTEXT_ERROR' },
+};
+
+/**
+ * 稳定前缀型（core 类型级契约，非文案脆弱匹配）：前缀 → status + payload code，
+ * message 剥前缀取原文（与 go/rust/py 同语义）。
+ */
+const PREFIX_ERRORS = [
+  ['ERR_GQL_PARSE:', 400, 'GQL_PARSE'],
+  ['ERR_RESOURCE_NOT_FOUND:', 404, 'NOT_FOUND'],
+];
+
+/** 第 1、2 层 + 上下文档：按 err.code 查表（parser 固定档 → 适配层守卫档） */
+function tableHitOf(err) {
+  if (!err) return null;
+  const fixed = FIXED_CODE_STATUS[err.code];
+  if (fixed) return { statusCode: fixed.statusCode, body: errorPayload(fixed.code, err.message) };
+  const guardStatus = GUARD_STATUS[err.code];
+  if (guardStatus !== undefined) return { statusCode: guardStatus, body: errorPayload(err.code, err.message) };
+  return null;
+}
+
+/** 第 3 层：权限类按类型判定（禁按 message 匹配）→ 403 */
+function permissionHitOf(err, PermissionErrorClass) {
+  if (!PermissionErrorClass || !(err instanceof PermissionErrorClass)) return null;
+  return { statusCode: 403, body: errorPayload(storeCode(err), err.message) };
+}
+
+/** 第 3 层同档：NoContext（requireContext 开启且 ctx 缺失）→ 403 */
+function noContextHitOf(err) {
+  if (!err || err.code !== 'no_context') return null;
+  return { statusCode: 403, body: errorPayload(storeCode(err), err.message) };
+}
+
+/** 第 4 层：稳定前缀型（GQL 解析失败 / 资源无任何可读副本） */
+function prefixHitOf(err) {
+  if (!err || typeof err.message !== 'string') return null;
+  for (const [prefix, statusCode, code] of PREFIX_ERRORS) {
+    if (!err.message.startsWith(prefix)) continue;
+    return { statusCode, body: errorPayload(code, err.message.slice(prefix.length)) };
+  }
+  return null;
+}
+
+/** 第 4 层（v2 收口）：写探针未命中（core machine code not_found）→ 404，message 原样 */
+function notFoundHitOf(err) {
+  if (!err || storeCode(err) !== 'not_found') return null;
+  return { statusCode: 404, body: errorPayload('not_found', err.message == null ? null : err.message) };
+}
+
+/**
  * 判定顺序（spec/03-errors.md）：
  * 未注入 resolver / 适配层守卫(400/413/501) → CONTEXT_ERROR(401) → 权限类(403)
  * → GQL 解析失败(400) → 其余 500 透传
@@ -112,52 +171,12 @@ const GUARD_STATUS = {
  * @param {Function|null} PermissionErrorClass store 的权限错误类（按类型判定，禁按 message 匹配）
  */
 function mapError(err, PermissionErrorClass) {
-  // parser 阶段：非法 JSON / 空 JSON 体（Fastify FST_ERR_CTP_INVALID_JSON_BODY /
-  // FST_ERR_CTP_EMPTY_JSON_BODY）→ 400 INVALID_BODY（spec/03 判定顺序第 2 层）。
-  // 不映射时 Fastify 默认 500，与 spec「请求体非法 ⇒ 400」冲突（决策 E1）。
-  if (err && (err.code === 'FST_ERR_CTP_INVALID_JSON_BODY' || err.code === 'FST_ERR_CTP_EMPTY_JSON_BODY')) {
-    return { statusCode: 400, body: errorPayload('INVALID_BODY', err.message) };
-  }
-  // parser 阶段 bodyLimit 抢先拒绝（Fastify FST_ERR_CTP_BODY_TOO_LARGE，§4.2 parser bodyLimit）
-  // → 413 UPLOAD_TOO_LARGE（spec/03；error.code 与 payload code 不同，单列一支）
-  if (err && err.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
-    return { statusCode: 413, body: errorPayload('UPLOAD_TOO_LARGE', err.message) };
-  }
-  // spec/03 判定顺序第 1、2 层：未注入 resolver(501) 与适配层守卫(400/413)
-  if (err && GUARD_STATUS[err.code] !== undefined) {
-    return { statusCode: GUARD_STATUS[err.code], body: errorPayload(err.code, err.message) };
-  }
-  if (err && err.code === 'CONTEXT_ERROR') {
-    return { statusCode: 401, body: errorPayload('CONTEXT_ERROR', err.message) };
-  }
-  if (PermissionErrorClass && err instanceof PermissionErrorClass) {
-    return { statusCode: 403, body: errorPayload(storeCode(err), err.message) };
-  }
-  // spec/03 判定顺序第 3 层：权限类同档 —— NoContext（requireContext 开启且 ctx 缺失）。
-  // 宿主（nodejs-store）抛 NoContextError 且带稳定 machine code `no_context`；按 code 判定，
-  // 禁按 message 匹配（宿主已剥前缀）→ 403，与 PermissionError 同档。
-  if (err && err.code === 'no_context') {
-    return { statusCode: 403, body: errorPayload(storeCode(err), err.message) };
-  }
-  // spec/03 判定顺序第 4 层：GQL 解析失败（core 稳定前缀 ERR_GQL_PARSE:，与
-  // ERR_PERM_PREFIX 同构的类型级契约——前缀判定非文案脆弱匹配）→ 400 GQL_PARSE，
-  // message 剥前缀取原文（与 go/rust/py 同语义）。
-  if (err && typeof err.message === 'string' && err.message.startsWith('ERR_GQL_PARSE:')) {
-    return { statusCode: 400, body: errorPayload('GQL_PARSE', err.message.slice('ERR_GQL_PARSE:'.length)) };
-  }
-  // spec/03 判定顺序第 4 层（core 稳定前缀类）：资源无任何可读副本
-  // （core nodejs-store resource open → ERR_RESOURCE_NOT_FOUND:）→ 404 NOT_FOUND，
-  // message 剥前缀取原文（与 GQL_PARSE 同构；禁按文案匹配）。
-  if (err && typeof err.message === 'string' && err.message.startsWith('ERR_RESOURCE_NOT_FOUND:')) {
-    return { statusCode: 404, body: errorPayload('NOT_FOUND', err.message.slice('ERR_RESOURCE_NOT_FOUND:'.length)) };
-  }
-  // spec/03 判定顺序第 4 层（v2 收口）：`ERR_NOT_FOUND:` 是写探针未命中（如 DELETE 的
-  // _id 不存在）——「资源不存在」统一 404 语义；code 保留 core machine code `not_found`
-  // （与 gRPC details / MCP not_found 同口径），message 原样透传。
-  if (err && storeCode(err) === 'not_found') {
-    return { statusCode: 404, body: errorPayload('not_found', err.message == null ? null : err.message) };
-  }
-  return { statusCode: 500, body: errorPayload(storeCode(err), err ? err.message : null) };
+  return tableHitOf(err)
+    || permissionHitOf(err, PermissionErrorClass)
+    || noContextHitOf(err)
+    || prefixHitOf(err)
+    || notFoundHitOf(err)
+    || { statusCode: 500, body: errorPayload(storeCode(err), err ? err.message : null) };
 }
 
 module.exports = {

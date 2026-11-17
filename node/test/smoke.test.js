@@ -5,7 +5,6 @@ const assert = require('node:assert');
 const Fastify = require('fastify');
 
 const { storeApiPlugin, filterArchived, parseQueryParams } = require('../src/plugin');
-const { convertValue } = require('../src/params');
 
 /** 模拟 store 的 $set 点路径写入语义：'images.full' → row.images.full（Mongo $set {'a.b': v} 即嵌套写） */
 function applySet(row, path, value) {
@@ -117,7 +116,7 @@ test('params JSON 非法 → ParamError', () => {
   assert.throws(() => parseQueryParams({ 'p.o': '{"age":' }), ParamError);
 });
 
-test('CRUD 全链路 + GQL 透传', async (t) => {
+test('CRUD 全链路 + GQL 透传', async () => {
   const store = new MockStore();
   const app = await buildApp(store);
 
@@ -253,15 +252,21 @@ test('文件下载路由：注入 resolver → 200 + 头；未注入 → 501；�
   assert.equal(missing.json().error.code, 'NOT_FOUND');
 });
 
-test('文件下载路由：资源无任何可读副本 → 404 NOT_FOUND（core 前缀 ERR_RESOURCE_NOT_FOUND:）', async () => {
-  const store = new MockStore();
-  // core 的 resource open 在「零副本行」时抛带稳定前缀的错误（spec/03 判定顺序第 4 层）
-  const app = await buildApp(store, {
-    fileResolver: async () => { throw new Error('ERR_RESOURCE_NOT_FOUND:资源不存在或无可读副本: sha1x'); },
-  });
+/** 文件下载两失败用例共用前奏：注入 fileResolver 建 app、造一行并填 file（非空才会走到 resolver） */
+async function buildFileCase(store, fileResolver) {
+  const app = await buildApp(store, { fileResolver });
   const rec = await app.inject({ method: 'POST', url: '/api/user', payload: { name: 'a', age: 1 } });
   const id = rec.json().data._id;
   store.rows.get(id).file = 'sha1x'; // 字段非空才会走到 resolver（字段空是适配层判定的另一条 404）
+  return { app, id };
+}
+
+test('文件下载路由：资源无任何可读副本 → 404 NOT_FOUND（core 前缀 ERR_RESOURCE_NOT_FOUND:）', async () => {
+  const store = new MockStore();
+  // core 的 resource open 在「零副本行」时抛带稳定前缀的错误（spec/03 判定顺序第 4 层）
+  const { app, id } = await buildFileCase(store, async () => {
+    throw new Error('ERR_RESOURCE_NOT_FOUND:资源不存在或无可读副本: sha1x');
+  });
 
   const res = await app.inject({ method: 'GET', url: `/api/user/${id}/file` });
   assert.equal(res.statusCode, 404);
@@ -271,12 +276,7 @@ test('文件下载路由：资源无任何可读副本 → 404 NOT_FOUND（core 
 
 test('文件下载路由：provider 读取失败（非前缀错误）→ 500 透传，不得伪装成 404', async () => {
   const store = new MockStore();
-  const app = await buildApp(store, {
-    fileResolver: async () => { throw new Error('io down'); },
-  });
-  const rec = await app.inject({ method: 'POST', url: '/api/user', payload: { name: 'a', age: 1 } });
-  const id = rec.json().data._id;
-  store.rows.get(id).file = 'sha1x';
+  const { app, id } = await buildFileCase(store, async () => { throw new Error('io down'); });
 
   const res = await app.inject({ method: 'GET', url: `/api/user/${id}/file` });
   assert.equal(res.statusCode, 500);
@@ -406,15 +406,43 @@ test('下载 fileName 含 CR/LF ⇒ 清洗，200 且不拆分响应头', async (
 
 // ── R2-04：policyProvider 请求入口作用域化（与 py tests/test_smoke.py 同构，双端 parity）──
 
-test('policyProvider 装配守卫 + requireContext 覆盖：无 ctx 请求 → no_context(403)；返回 null → 行为同现状', async (t) => {
-  // policyProvider 流程依赖宿主 nodejs-store 的 withScope 作用域原语（optional peer，CI 不安装）；
-  // 宿主不可解析 ⇒ 显式 skip（与 e2e.real.test.js 同惯例，本地 workspace 仍全量验证）
+const PEER_SKIP_MSG = '[环境依赖] nodejs-store(optional peer) 不可解析：CI 无宿主包，policyProvider 流程本地验证';
+
+/**
+ * policyProvider 流程两用例共用的视图桩装配：探测 optional peer 的 currentView
+ * （宿主不可解析返回 null，调用方据此 t.skip）；store 带 baseView 视图，
+ * query 桩按 viewHandler(view, store) 判定——返回非 undefined 即短路，否则回退全表。
+ */
+async function buildPolicyHarness(viewHandler) {
   let currentView;
   try {
     currentView = require('nodejs-store').currentView;
   } catch {
-    return t.skip('[环境依赖] nodejs-store(optional peer) 不可解析：CI 无宿主包，policyProvider 流程本地验证');
+    return null;
   }
+  const store = new MockStore();
+  store.baseView = () => ({ withPolicy: (o) => ({ overrides: o }) });
+  store.query = async () => {
+    const view = currentView();
+    const handled = viewHandler(view, store);
+    if (handled !== undefined) return handled;
+    return [...store.rows.values()];
+  };
+  return store;
+}
+
+test('policyProvider 装配守卫 + requireContext 覆盖：无 ctx 请求 → no_context(403)；返回 null → 行为同现状', async (t) => {
+  // policyProvider 流程依赖宿主 nodejs-store 的 withScope 作用域原语（optional peer，CI 不安装）；
+  // 宿主不可解析 ⇒ 显式 skip（与 e2e.real.test.js 同惯例，本地 workspace 仍全量验证）
+  const store = await buildPolicyHarness((view, st) => {
+    // 作用域感知的 query（模拟宿主 fail-secure：视图要求 ctx 且当前 ctx 缺失 ⇒ NoContext）
+    if (view && view.overrides && view.overrides.requireContext && st.lastContext == null) {
+      const e = new Error('ERR_NO_CONTEXT:上下文缺失');
+      e.code = 'no_context';
+      throw e;
+    }
+  });
+  if (!store) return t.skip(PEER_SKIP_MSG);
 
   // 装配守卫：宿主未导出 baseView() 时注入 policyProvider ⇒ 装配期显式失败（fail-fast，禁静默降级）
   const legacy = new MockStore();
@@ -422,19 +450,6 @@ test('policyProvider 装配守卫 + requireContext 覆盖：无 ctx 请求 → n
     () => buildApp(legacy, { policyProvider: () => null }),
     /ERR_POLICY_PROVIDER_CONFIG/,
   );
-
-  const store = new MockStore();
-  store.baseView = () => ({ withPolicy: (o) => ({ overrides: o }) });
-  // 作用域感知的 query（模拟宿主 fail-secure：视图要求 ctx 且当前 ctx 缺失 ⇒ NoContext）
-  store.query = async () => {
-    const view = currentView();
-    if (view && view.overrides && view.overrides.requireContext && store.lastContext == null) {
-      const e = new Error('ERR_NO_CONTEXT:上下文缺失');
-      e.code = 'no_context';
-      throw e;
-    }
-    return [...store.rows.values()];
-  };
 
   // ① 注入 requireContext 覆盖：未配 contextProvider（policyProvider 收到 null）→ 403 no_context
   let seenCtx = 'unset';
@@ -454,22 +469,13 @@ test('policyProvider 装配守卫 + requireContext 覆盖：无 ctx 请求 → n
 });
 
 test('policyProvider：profile 覆盖经视图生效（查询面可观察）；ctx 复用自 contextProvider（禁二次调用）', async (t) => {
-  let currentView;
-  try {
-    currentView = require('nodejs-store').currentView;
-  } catch {
-    return t.skip('[环境依赖] nodejs-store(optional peer) 不可解析：CI 无宿主包，policyProvider 流程本地验证');
-  }
-  const store = new MockStore();
-  store.baseView = () => ({ withPolicy: (o) => ({ overrides: o }) });
-  // 档位判决可观察面：text2query 档视图下输出收缩（模拟 core 判决差异经宿主查询面可见）
-  store.query = async () => {
-    const view = currentView();
+  const store = await buildPolicyHarness((view) => {
+    // 档位判决可观察面：text2query 档视图下输出收缩（模拟 core 判决差异经宿主查询面可见）
     if (view && view.overrides && view.overrides.profile === 'text2query') {
       return [{ _id: 'r1', name: 'redacted' }];
     }
-    return [...store.rows.values()];
-  };
+  });
+  if (!store) return t.skip(PEER_SKIP_MSG);
   let ctxCalls = 0;
   const app = await buildApp(store, {
     contextProvider: () => { ctxCalls += 1; return { uid: 'u9' }; },
