@@ -36,10 +36,15 @@ ContextProvider = Callable[[Request], Any]
 def filter_archived(names: list[str]) -> list[str]:
     """归档表过滤（spec/01-routing.md）：`XxxDeleted` 且 `Xxx` 也在列表中 ⇒ 视为归档表。"""
     s = set(names)
-    return [n for n in names if not (n.endswith(ARCHIVE_SUFFIX) and n[: -len(ARCHIVE_SUFFIX)] in s)]
+    return [
+        n
+        for n in names
+        if not (n.endswith(ARCHIVE_SUFFIX) and n[: -len(ARCHIVE_SUFFIX)] in s)
+    ]
 
 
 async def _resolve_ctx(provider: ContextProvider, request: Request) -> Any:
+    """解析请求上下文：调用 provider，结果为 awaitable 时等待其完成。"""
     ctx = provider(request)
     if inspect.isawaitable(ctx):
         ctx = await ctx
@@ -101,13 +106,17 @@ def create_app(
     if policy_provider is not None:
         try:
             from py_store import with_scope as _with_scope  # optional peer，惰性加载
-        except Exception as e:  # noqa: BLE001 — 依赖缺失装配期显式失败，禁静默降级
+        except Exception as e:
             raise RuntimeError(
                 f"ERR_DEPENDENCY_MISSING: 注入 policy_provider 需要安装 py-store（with_scope）: {e}"
             ) from e
 
     def _respond(mapped: StoreApiError) -> JSONResponse:
-        return JSONResponse(status_code=mapped.status_code, content=error_payload(mapped.code, mapped.message))
+        """把已映射错误转成统一 error 载荷的 JSONResponse。"""
+        return JSONResponse(
+            status_code=mapped.status_code,
+            content=error_payload(mapped.code, mapped.message),
+        )
 
     # 注册顺序说明：Starlette 中间件后注册者在外层。执行序（外→内）=
     # _annotate_degraded → _annotate_cache → _inject_context → _scoped_dispatch → 路由。
@@ -116,17 +125,23 @@ def create_app(
 
         @app.middleware("http")
         async def _scoped_dispatch(request: Request, call_next):
+            """策略中间件：按已解析 ctx 调 policy_provider 派生视图，并在 with_scope 内放行请求；provider 异常走 map_error 单一出口。"""
             # R2-04 §4.1：ctx 复用自 context_provider 已解析值（request.state.store_ctx，
             # 禁二次调用 provider）；无 context_provider 时为 None。
             # provider 异常同走 map_error 单一出口（禁吞、禁静默降级）。
             try:
                 overrides = policy_provider(getattr(request.state, "store_ctx", None))
-            except Exception as e:  # noqa: BLE001 — 错误映射为带语义的 HTTP 响应，禁止静默
+            except Exception as e:
                 mapped = map_error(e, permission_error)
                 return JSONResponse(
-                    status_code=mapped.status_code, content=error_payload(mapped.code, mapped.message)
+                    status_code=mapped.status_code,
+                    content=error_payload(mapped.code, mapped.message),
                 )
-            view = store.base_view().with_policy(overrides) if overrides is not None else None
+            view = (
+                store.base_view().with_policy(overrides)
+                if overrides is not None
+                else None
+            )
             with _with_scope(view):
                 return await call_next(request)
 
@@ -134,9 +149,10 @@ def create_app(
 
         @app.middleware("http")
         async def _inject_context(request: Request, call_next):
+            """上下文中间件：解析 ctx 注入 store 并缓存到 request.state；provider 抛权限类/前缀错误 → 403，其余 → 401 CONTEXT_ERROR。"""
             try:
                 ctx = await _resolve_ctx(context_provider, request)
-            except Exception as e:  # noqa: BLE001 — spec/04-context.md：PermissionError ⇒ 403（RBAC 拒绝）；其余 ⇒ 401，message 原样透传
+            except Exception as e:
                 if permission_error is not None and isinstance(e, permission_error):
                     return _respond(map_error(e, permission_error))
                 return _respond(context_error(str(e) or None))
@@ -153,6 +169,7 @@ def create_app(
 
     @app.middleware("http")
     async def _annotate_cache(request: Request, call_next):
+        """缓存注记中间件：依据 store.cache_status 给所有响应（含错误）写 x-cache 头，非法值回落 BYPASS。"""
         response = await call_next(request)
         fn = getattr(store, "cache_status", None)
         v = fn() if callable(fn) else "BYPASS"
@@ -163,18 +180,23 @@ def create_app(
     # 状态必须在容器仍有效时快照（end() 会复位 ContextVar，之后再读恒为 false）。
     @app.middleware("http")
     async def _annotate_degraded(request: Request, call_next):
+        """降级注记中间件：请求期间开启 store 降级标记，结束后按 degraded_status 快照写 x-store-degraded 响应头。"""
         degraded_mod = getattr(store, "degraded", None)
         begin = getattr(degraded_mod, "begin", None)
         token = begin() if callable(begin) else None
         try:
             response = await call_next(request)
-            st = (store.degraded_status()
-                  if callable(getattr(store, "degraded_status", None))
-                  else {"degraded": False})
+            st = (
+                store.degraded_status()
+                if callable(getattr(store, "degraded_status", None))
+                else {"degraded": False}
+            )
         finally:
             if token is not None:
                 degraded_mod.end(token)
-        response.headers["x-store-degraded"] = "true" if st.get("degraded") is True else "false"
+        response.headers["x-store-degraded"] = (
+            "true" if st.get("degraded") is True else "false"
+        )
         return response
 
     names = resources if resources is not None else filter_archived(store.list())
@@ -184,8 +206,18 @@ def create_app(
         fields = _schema_fields(store, name)
         proj = _schema_projection_from(fields)
         _register_resource(
-            app, store, name, prefix, id_field, permission_error, proj, fields,
-            file_field, file_resolver, upload_resolver, upload_limit,
+            app,
+            store,
+            name,
+            prefix,
+            id_field,
+            permission_error,
+            proj,
+            fields,
+            file_field,
+            file_resolver,
+            upload_resolver,
+            upload_limit,
         )
 
     return app
@@ -217,6 +249,7 @@ def _schema_fields(store: Any, name: str) -> dict:
 
 
 def _schema_projection_from(fields: dict) -> str:
+    """由字段名生成 GQL 显式投影串' { f1, f2 }'；无字段 → 空串。"""
     keys = list(fields.keys())
     return f" {{ {', '.join(keys)} }}" if keys else ""
 
@@ -256,13 +289,21 @@ def _guard(permission_error: type[BaseException] | None) -> Callable:
     """单一错误出口：handler 抛出的所有错误统一走 map_error 判定（禁 catch 后洗成成功）。"""
 
     def deco(fn: Callable) -> Callable:
-        @functools.wraps(fn)  # 保留原签名，FastAPI 靠 inspect.signature 注入 Request/路径参数
+        """装饰器工厂：给 handler 套上统一异常出口包装。"""
+
+        @functools.wraps(
+            fn
+        )  # 保留原签名，FastAPI 靠 inspect.signature 注入 Request/路径参数
         async def wrapper(*args, **kwargs):
+            """统一错误出口：handler 抛出的异常经 map_error 映射为对应状态码与 error 载荷响应。"""
             try:
                 return await fn(*args, **kwargs)
-            except Exception as e:  # noqa: BLE001 — 错误必须映射为带语义的 HTTP 响应，禁止静默
+            except Exception as e:
                 mapped = map_error(e, permission_error)
-                return JSONResponse(status_code=mapped.status_code, content=error_payload(mapped.code, mapped.message))
+                return JSONResponse(
+                    status_code=mapped.status_code,
+                    content=error_payload(mapped.code, mapped.message),
+                )
 
         return wrapper
 
@@ -326,12 +367,14 @@ def _register_resource(
     upload_resolver: Callable[[Request, dict, str], Any] | None,
     upload_limit: int,
 ) -> None:
+    """为单个资源注册 7 条 RESTful 路由（列表/单条/文件下载/上传/创建/更新/删除）。"""
     # 工厂函数隔离闭包：handler 签名只含 Request 与路径参数，
     # 否则 FastAPI 会把捕获变量解析成查询参数（缺参即 422）
     base = f"{prefix}/{name}"
     allowed_fields = _allowed_field_paths(fields)
 
     def _field_path(request: Request, allowed: set[str] | None = None) -> str:
+        """取请求级字段路径：?field= 优先，缺省回落 file_field；上传（allowed 非 None）未命中白名单 → 400 INVALID_PARAM。"""
         # 请求级字段路径：?field= 优先，缺省回落插件级 file_field（spec/02-params.md）。
         # 上传（写）必须命中 schema 白名单；下载（读）不限制。
         f = request.query_params.get("field")
@@ -348,6 +391,7 @@ def _register_resource(
     @app.get(base)
     @_guard(permission_error)
     async def list_resource(request: Request):
+        """GET {base}：列表查询；q 缺失时用 schema 投影，q 存在时投影完全由 q 决定。"""
         params = parse_query_params(request.query_params)
         # q 缺失 → 全字段投影（spec/02）；q 存在 → 投影完全由 q 决定
         gql = name + (request.query_params.get("q") or proj)
@@ -356,7 +400,10 @@ def _register_resource(
     @app.get(base + "/{rid}")
     @_guard(permission_error)
     async def get_one(rid: str):
-        data = await store.query_one(f"{name}($condition: @c0){proj}", {"c0": {id_field: rid}})
+        """GET {base}/{rid}：按主键查单条；无记录 → 404 NOT_FOUND。"""
+        data = await store.query_one(
+            f"{name}($condition: @c0){proj}", {"c0": {id_field: rid}}
+        )
         if data is None:
             raise not_found(f"记录不存在: {id_field}={rid}")
         return {"data": data}
@@ -364,11 +411,14 @@ def _register_resource(
     @app.get(base + "/{rid}/file")
     @_guard(permission_error)
     async def get_file(rid: str, request: Request):
+        """GET {base}/{rid}/file：下载文件字节；未注入 file_resolver → 501，记录/文件不存在 → 404，fileName 清洗 CR/LF 防响应头注入。"""
         # spec/03 判定顺序第 1 层：未注入 file_resolver → 501（先于 query_one 判定）
         if file_resolver is None:
             raise file_not_configured(f"GET {base}/{{rid}}/file 未注入 file_resolver")
         fp = _field_path(request)
-        rec = await store.query_one(f"{name}($condition: @c0){proj}", {"c0": {id_field: rid}})
+        rec = await store.query_one(
+            f"{name}($condition: @c0){proj}", {"c0": {id_field: rid}}
+        )
         if rec is None:
             raise not_found(f"记录不存在: {id_field}={rid}")
         raw = _pick_field(rec, fp)
@@ -389,12 +439,17 @@ def _register_resource(
     @app.post(base + "/{rid}/file")
     @_guard(permission_error)
     async def upload_file(rid: str, request: Request):
+        """POST {base}/{rid}/file：上传文件并回写引用；未注入 upload_resolver → 501、空体 → 400、超限 → 413、字段不在白名单 → 400、记录不存在 → 404、resolver 未返回 ref → 500。"""
         # spec/03 判定顺序第 1 层：未注入 upload_resolver → 501
         if upload_resolver is None:
-            raise upload_not_configured(f"POST {base}/{{rid}}/file 未注入 upload_resolver")
+            raise upload_not_configured(
+                f"POST {base}/{{rid}}/file 未注入 upload_resolver"
+            )
         await _read_upload_body(request, upload_limit)  # 空体 400 / 超限 413
         fp = _field_path(request, allowed_fields)
-        rec = await store.query_one(f"{name}($condition: @c0){proj}", {"c0": {id_field: rid}})
+        rec = await store.query_one(
+            f"{name}($condition: @c0){proj}", {"c0": {id_field: rid}}
+        )
         if rec is None:
             raise not_found(f"记录不存在: {id_field}={rid}")
         # 接缝：resolver 负责字节落库并返回引用（决策 B：与 file_resolver 对称）
@@ -413,20 +468,28 @@ def _register_resource(
     @app.post(base, status_code=201)
     @_guard(permission_error)
     async def create_resource(request: Request):
+        """POST {base}：插入记录（请求体必须为 JSON 对象），返回 store.insert 结果。"""
         return {"data": await store.insert(name, await _read_json_body(request))}
 
     @app.patch(base + "/{rid}")
     @_guard(permission_error)
     async def update_one(rid: str, request: Request):
-        return {"data": await store.update(name, {id_field: rid}, await _read_json_body(request))}
+        """PATCH {base}/{rid}：按主键部分更新（set 体必须为 JSON 对象），返回 store.update 结果。"""
+        return {
+            "data": await store.update(
+                name, {id_field: rid}, await _read_json_body(request)
+            )
+        }
 
     @app.delete(base + "/{rid}")
     @_guard(permission_error)
     async def delete_one(rid: str):
+        """DELETE {base}/{rid}：按主键删除并返回 store.remove 结果。"""
         return {"data": await store.remove(name, {id_field: rid})}
 
 
 async def _read_json_body(request: Request) -> dict:
+    """读请求 JSON 体：非法 JSON 或非对象 → 400 INVALID_BODY。"""
     try:
         body = await request.json()
     except json.JSONDecodeError as e:

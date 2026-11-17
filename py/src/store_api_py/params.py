@@ -14,6 +14,8 @@ _FLOAT_RE = re.compile(r"^-?\d+\.\d+$")
 
 
 class ParamError(Exception):
+    """HTTP 参数校验失败（稳定码 INVALID_PARAM，由错误映射层转 400）。"""
+
     code = "INVALID_PARAM"
 
 

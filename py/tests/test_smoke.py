@@ -15,8 +15,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 # py-store 为 optional peer（跨仓源码直连，node 侧对应 junction link）
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "py-store" / "src"))
 
-from store_api_py import ParamError, create_app, filter_archived, parse_query_params  # noqa: E402
-from store_api_py.params import convert_value  # noqa: E402
+from store_api_py import (
+    ParamError,
+    create_app,
+    filter_archived,
+    parse_query_params,
+)
+from store_api_py.params import convert_value
 
 
 class MockPermissionError(Exception):
@@ -56,7 +61,10 @@ class MockStore:
                 "fields": {
                     "name": {"type": "string"},
                     "age": {"type": "number"},
-                    "images": {"type": "object", "fields": {"full": {"type": "string"}}},
+                    "images": {
+                        "type": "object",
+                        "fields": {"full": {"type": "string"}},
+                    },
                 },
             }
         raise KeyError(name)
@@ -113,17 +121,34 @@ def test_secure_config_guard():
 
 
 def test_filter_archived():
-    assert filter_archived(["user", "userDeleted", "post", "logDeleted"]) == ["user", "post", "logDeleted"]
+    assert filter_archived(["user", "userDeleted", "post", "logDeleted"]) == [
+        "user",
+        "post",
+        "logDeleted",
+    ]
 
 
 def test_params_convert_matrix():
     qp = parse_query_params(
-        _QP({"p.a": "true", "p.b": "false", "p.c": "null", "p.d": "42", "p.e": "-1.5", "p.f": "abc"})
+        _QP(
+            {
+                "p.a": "true",
+                "p.b": "false",
+                "p.c": "null",
+                "p.d": "42",
+                "p.e": "-1.5",
+                "p.f": "abc",
+            }
+        )
     )
     assert qp == {"a": True, "b": False, "c": None, "d": 42, "e": -1.5, "f": "abc"}
-    assert parse_query_params(_QP({"p.o": '{"age":{"$gte":18}}'})) == {"o": {"age": {"$gte": 18}}}
+    assert parse_query_params(_QP({"p.o": '{"age":{"$gte":18}}'})) == {
+        "o": {"age": {"$gte": 18}}
+    }
     # 同名重复出现 → 列表（每元素各自转换）
-    assert parse_query_params(_QP([("p.tag", "a"), ("p.tag", "b")])) == {"tag": ["a", "b"]}
+    assert parse_query_params(_QP([("p.tag", "a"), ("p.tag", "b")])) == {
+        "tag": ["a", "b"]
+    }
 
 
 def test_params_convert_value_scalars():
@@ -142,7 +167,9 @@ class _QP:
     """starlette QueryParams 的最小替身"""
 
     def __init__(self, items):
-        self._items = [(k, v) for k, v in (items.items() if isinstance(items, dict) else items)]
+        self._items = [
+            (k, v) for k, v in (items.items() if isinstance(items, dict) else items)
+        ]
 
     def keys(self):
         return list(dict.fromkeys(k for k, _ in self._items))
@@ -164,7 +191,9 @@ def test_crud_full_chain():
     assert created.json()["data"]["name"] == "a"
     rid = created.json()["data"]["_id"]
 
-    listed = client.get("/api/user", params={"q": "($condition: @c0)", "p.c0": '{"age":{"$gte":18}}'})
+    listed = client.get(
+        "/api/user", params={"q": "($condition: @c0)", "p.c0": '{"age":{"$gte":18}}'}
+    )
     assert listed.status_code == 200
     assert isinstance(listed.json()["data"], list)
     # 拼接结果 = 资源名 + q 原样（spec/02-params.md）
@@ -177,7 +206,10 @@ def test_crud_full_chain():
 
     got = client.get(f"/api/user/{rid}")
     assert got.status_code == 200
-    assert store.last_query == ("user($condition: @c0) { name, age, images }", {"c0": {"_id": rid}})
+    assert store.last_query == (
+        "user($condition: @c0) { name, age, images }",
+        {"c0": {"_id": rid}},
+    )
 
     patched = client.patch(f"/api/user/{rid}", json={"age": 2})
     assert patched.status_code == 200
@@ -281,7 +313,11 @@ def test_file_download_route():
 
     # 注入 resolver → 200
     async def _fr(request, rec, i):
-        return {"body": b"hello", "contentType": "text/plain; charset=utf-8", "fileName": f"user-{i}"}
+        return {
+            "body": b"hello",
+            "contentType": "text/plain; charset=utf-8",
+            "fileName": f"user-{i}",
+        }
 
     client = TestClient(build_app(store, file_resolver=_fr))
     file = client.get(f"/api/user/{rid}/file")
@@ -298,7 +334,11 @@ def test_file_download_route():
 def test_file_download_resource_not_found_maps_404():
     """下载路由：资源无任何可读副本（core 前缀 ERR_RESOURCE_NOT_FOUND:）→ 404 NOT_FOUND（spec/03）。"""
     store = MockStore()
-    rid = TestClient(build_app(store)).post("/api/user", json={"name": "a", "age": 1}).json()["data"]["_id"]
+    rid = (
+        TestClient(build_app(store))
+        .post("/api/user", json={"name": "a", "age": 1})
+        .json()["data"]["_id"]
+    )
     store.rows[rid]["file"] = "sha1x"  # 字段非空才会走到 resolver
 
     async def _fr(request, rec, i):
@@ -307,13 +347,19 @@ def test_file_download_resource_not_found_maps_404():
     res = TestClient(build_app(store, file_resolver=_fr)).get(f"/api/user/{rid}/file")
     assert res.status_code == 404
     assert res.json()["error"]["code"] == "NOT_FOUND"
-    assert res.json()["error"]["message"] == "资源不存在或无可读副本: sha1x"  # 前缀已剥离
+    assert (
+        res.json()["error"]["message"] == "资源不存在或无可读副本: sha1x"
+    )  # 前缀已剥离
 
 
 def test_file_download_provider_failure_stays_500():
     """下载路由：provider 读取失败（非前缀错误）→ 500 透传，不得伪装成 404。"""
     store = MockStore()
-    rid = TestClient(build_app(store)).post("/api/user", json={"name": "a", "age": 1}).json()["data"]["_id"]
+    rid = (
+        TestClient(build_app(store))
+        .post("/api/user", json={"name": "a", "age": 1})
+        .json()["data"]["_id"]
+    )
     store.rows[rid]["file"] = "sha1x"
 
     async def _fr(request, rec, i):
@@ -330,8 +376,11 @@ def test_upload_route_and_field():
     bare = TestClient(build_app(store))
     rid = bare.post("/api/user", json={"name": "a", "age": 1}).json()["data"]["_id"]
 
-    nc = bare.post(f"/api/user/{rid}/file", content=b"bytes",
-                   headers={"content-type": "application/octet-stream"})
+    nc = bare.post(
+        f"/api/user/{rid}/file",
+        content=b"bytes",
+        headers={"content-type": "application/octet-stream"},
+    )
     assert nc.status_code == 501
     assert nc.json()["error"]["code"] == "UPLOAD_NOT_CONFIGURED"
 
@@ -339,31 +388,46 @@ def test_upload_route_and_field():
         return {"ref": "sha1abc"}
 
     client = TestClient(build_app(store, upload_resolver=_ur))
-    ok = client.post(f"/api/user/{rid}/file", content=b"bytes",
-                     headers={"content-type": "application/octet-stream"})
+    ok = client.post(
+        f"/api/user/{rid}/file",
+        content=b"bytes",
+        headers={"content-type": "application/octet-stream"},
+    )
     assert ok.status_code == 200
     assert ok.json()["data"]["file"] == "sha1abc"
 
-    empty = client.post(f"/api/user/{rid}/file", content=b"",
-                        headers={"content-type": "application/octet-stream"})
+    empty = client.post(
+        f"/api/user/{rid}/file",
+        content=b"",
+        headers={"content-type": "application/octet-stream"},
+    )
     assert empty.status_code == 400
     assert empty.json()["error"]["code"] == "EMPTY_BODY"
 
     # 超限 → 413 UPLOAD_TOO_LARGE（A4 parity；用小 upload_limit 触发，避免构造 32MB 大包）
     small = TestClient(build_app(store, upload_resolver=_ur, upload_limit=4))
-    too_large = small.post(f"/api/user/{rid}/file", content=b"bytes",
-                           headers={"content-type": "application/octet-stream"})
+    too_large = small.post(
+        f"/api/user/{rid}/file",
+        content=b"bytes",
+        headers={"content-type": "application/octet-stream"},
+    )
     assert too_large.status_code == 413
     assert too_large.json()["error"]["code"] == "UPLOAD_TOO_LARGE"
 
     store.rows[rid]["images"] = {"full": "old-ref"}
-    ok2 = client.post(f"/api/user/{rid}/file?field=images.full", content=b"bytes",
-                      headers={"content-type": "application/octet-stream"})
+    ok2 = client.post(
+        f"/api/user/{rid}/file?field=images.full",
+        content=b"bytes",
+        headers={"content-type": "application/octet-stream"},
+    )
     assert ok2.status_code == 200
     assert ok2.json()["data"]["images"]["full"] == "sha1abc"
 
-    missing = client.post("/api/user/nope/file", content=b"bytes",
-                          headers={"content-type": "application/octet-stream"})
+    missing = client.post(
+        "/api/user/nope/file",
+        content=b"bytes",
+        headers={"content-type": "application/octet-stream"},
+    )
     assert missing.status_code == 404
     assert missing.json()["error"]["code"] == "NOT_FOUND"
 
@@ -371,22 +435,32 @@ def test_upload_route_and_field():
 def test_upload_field_whitelist():
     """上传 ?field= 白名单：schema 未声明 / 主键 / 非 string|file ⇒ 400 INVALID_PARAM（决策 S3）。"""
     store = MockStore()
-    rid = TestClient(build_app(store)).post("/api/user", json={"name": "a", "age": 1}).json()["data"]["_id"]
+    rid = (
+        TestClient(build_app(store))
+        .post("/api/user", json={"name": "a", "age": 1})
+        .json()["data"]["_id"]
+    )
 
     async def _ur(request, rec, i):
         return {"ref": "sha1abc"}
 
     client = TestClient(build_app(store, upload_resolver=_ur))
     for field in ["ownerId", "password", "_id", "age", "__proto__", "images.nope"]:
-        res = client.post(f"/api/user/{rid}/file?field={field}", content=b"bytes",
-                          headers={"content-type": "application/octet-stream"})
+        res = client.post(
+            f"/api/user/{rid}/file?field={field}",
+            content=b"bytes",
+            headers={"content-type": "application/octet-stream"},
+        )
         assert res.status_code == 400, field
         assert res.json()["error"]["code"] == "INVALID_PARAM", field
         assert "白名单" in res.json()["error"]["message"], field  # 明确 message
 
     # 白名单内（含 object 下钻）仍可写
-    ok = client.post(f"/api/user/{rid}/file?field=images.full", content=b"bytes",
-                     headers={"content-type": "application/octet-stream"})
+    ok = client.post(
+        f"/api/user/{rid}/file?field=images.full",
+        content=b"bytes",
+        headers={"content-type": "application/octet-stream"},
+    )
     assert ok.status_code == 200
 
 
@@ -437,7 +511,11 @@ def test_download_filename_crlf_is_sanitized():
     store.rows["u1"] = {"_id": "u1", "name": "a", "file": "ref"}
 
     async def _fr(request, rec, rid):
-        return {"fileName": "a\r\nX-Injected: 1", "body": b"x", "contentType": "text/plain"}
+        return {
+            "fileName": "a\r\nX-Injected: 1",
+            "body": b"x",
+            "contentType": "text/plain",
+        }
 
     res = TestClient(build_app(store, file_resolver=_fr)).get("/api/user/u1/file")
     assert res.status_code == 200
@@ -455,7 +533,9 @@ def test_policy_provider_guard_and_require_context():
     try:
         from py_store import current_scope
     except ModuleNotFoundError:
-        pytest.skip("py_store(optional peer) 不可解析：CI 不安装宿主包，policy_provider 流程本地验证")
+        pytest.skip(
+            "py_store(optional peer) 不可解析：CI 不安装宿主包，policy_provider 流程本地验证"
+        )
 
     # 装配守卫：宿主未导出 base_view() 时注入 policy_provider ⇒ 装配期显式失败（fail-fast，禁静默降级）
     legacy = MockStore()
@@ -487,7 +567,9 @@ def test_policy_provider_guard_and_require_context():
 
     client = TestClient(build_app(store, policy_provider=provider))
     denied = client.get("/api/user")
-    assert seen == [None]  # policy_provider 入参 = 已解析 ctx（无 context_provider ⇒ None）
+    assert seen == [
+        None
+    ]  # policy_provider 入参 = 已解析 ctx（无 context_provider ⇒ None）
     assert denied.status_code == 403
     assert denied.json()["error"]["code"] == "no_context"
 
@@ -503,7 +585,9 @@ def test_policy_provider_profile_view_and_ctx_reuse():
     try:
         from py_store import current_scope
     except ModuleNotFoundError:
-        pytest.skip("py_store(optional peer) 不可解析：CI 不安装宿主包，policy_provider 流程本地验证")
+        pytest.skip(
+            "py_store(optional peer) 不可解析：CI 不安装宿主包，policy_provider 流程本地验证"
+        )
 
     store = MockStore()
     store.base_view = lambda: SimpleNamespace(with_policy=lambda o: {"overrides": o})
@@ -526,11 +610,15 @@ def test_policy_provider_profile_view_and_ctx_reuse():
         ctx_calls += 1
         return {"uid": "u9"}
 
-    client = TestClient(build_app(
-        store,
-        context_provider=cp,
-        policy_provider=lambda ctx: {"profile": "text2query"} if ctx and ctx.get("uid") == "u9" else None,
-    ))
+    client = TestClient(
+        build_app(
+            store,
+            context_provider=cp,
+            policy_provider=lambda ctx: (
+                {"profile": "text2query"} if ctx and ctx.get("uid") == "u9" else None
+            ),
+        )
+    )
     client.post("/api/user", json={"name": "a", "age": 1})
     res = client.get("/api/user")
     assert res.status_code == 200

@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from store_api_py.errors import map_error  # noqa: E402
+from store_api_py.errors import map_error
 
 
 class PermissionError(Exception):
@@ -66,7 +66,10 @@ def test_matrix_not_found_probe_to_404():
 def test_cross_language_err_prefix_code_matches_rust():
     """跨端 code 口径：同一 `ERR_*` 输入与 rust store_code 同 code（未知错误保持原样）。"""
     cases = [
-        ("ERR_NOT_FOUND:目标记录不存在（写条件未命中任何行，_id 不存在或已被删除）", "not_found"),
+        (
+            "ERR_NOT_FOUND:目标记录不存在（写条件未命中任何行，_id 不存在或已被删除）",
+            "not_found",
+        ),
         ("ERR_NOT_FOUND", "not_found"),
         ("ERR_NO_CONTEXT:缺少请求上下文", "no_context"),
         ("ERR_NO_CONTEXT", "no_context"),

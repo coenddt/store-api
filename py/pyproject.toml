@@ -9,6 +9,7 @@ keywords = ["py-store", "storepy", "fastapi", "rest", "crud", "gql"]
 dependencies = ["fastapi>=0.110"]
 
 [project.optional-dependencies]
+store = ["storepy>=6.0.0,<7.0.0"]
 dev = ["pytest>=8", "httpx>=0.27", "uvicorn>=0.29"]
 
 [build-system]
