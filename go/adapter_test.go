@@ -40,7 +40,7 @@ func freshServer(t *testing.T, opts Options) (*httptest.Server, *gostore.Store) 
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	t.Cleanup(func() { st.Close() })
+	t.Cleanup(func() { _ = st.Close() })
 
 	orderSchema := map[string]any{
 		"name":       "order",
@@ -61,7 +61,7 @@ func freshServer(t *testing.T, opts Options) (*httptest.Server, *gostore.Store) 
 	if err := st.EnsureTables(orderSchema); err != nil {
 		t.Fatalf("EnsureTables: %v", err)
 	}
-	st.RegisterSyncCompute("goUpper", func(ctx *gostore.Context, doc map[string]any) (any, error) {
+	st.RegisterSyncCompute("goUpper", func(_ *gostore.Context, doc map[string]any) (any, error) {
 		v, _ := doc["status"].(string)
 		return v + "!", nil
 	})
@@ -87,7 +87,7 @@ func doJSON(t *testing.T, method, rawURL, body string) (int, map[string]any) {
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, rawURL, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var out map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	return resp.StatusCode, out
@@ -243,7 +243,7 @@ func TestRESTContextAndPermission(t *testing.T) {
 	}
 	var out map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&out)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != 403 {
 		t.Fatalf("guest 写应 403, got %d: %v", resp.StatusCode, out)
 	}
@@ -260,7 +260,7 @@ func TestRESTContextAndPermission(t *testing.T) {
 		t.Fatalf("POST admin: %v", err)
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&out)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != 201 {
 		t.Fatalf("admin 写应 201, got %d: %v", resp.StatusCode, out)
 	}
@@ -289,7 +289,7 @@ func freshFileServer(t *testing.T, opts Options) *httptest.Server {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	t.Cleanup(func() { st.Close() })
+	t.Cleanup(func() { _ = st.Close() })
 	schema := map[string]any{
 		"name": "asset", "collection": "assets", "idPrefix": "a",
 		"fields": map[string]any{
@@ -324,7 +324,7 @@ func doBytes(t *testing.T, method, rawURL string, body []byte) (*http.Response, 
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, rawURL, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(resp.Body)
 	return resp, raw
 }

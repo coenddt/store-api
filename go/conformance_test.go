@@ -83,7 +83,7 @@ func runConformance(t *testing.T, c *conformanceCase) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	defer st.Close()
+	defer func() { _ = st.Close() }()
 	// `file` 承载 file 子路由的资源引用；`images.full` 承载 ?field= 点路径回写（spec/02）
 	fields := map[string]any{
 		"name": map[string]any{"type": "string"},
@@ -167,7 +167,7 @@ func runConformance(t *testing.T, c *conformanceCase) {
 			t.Fatalf("step %d 请求失败: %v", i, err)
 		}
 		raw, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 
 		var out map[string]any
 		_ = json.Unmarshal(raw, &out)

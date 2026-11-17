@@ -17,7 +17,7 @@ func main() {
 
 	store, err := gostore.Open("sqlite://" + db)
 	must(err, "Open")
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	orderSchema := map[string]any{
 		"name": "order", "collection": "orders", "idPrefix": "o",
@@ -35,11 +35,11 @@ func main() {
 	must(store.EnsureTables(orderSchema), "EnsureTables")
 
 	// Go 定义计算列（同步 fn + 批量 asyncFn）
-	store.RegisterSyncCompute("goUpper", func(ctx *gostore.Context, doc map[string]any) (any, error) {
+	store.RegisterSyncCompute("goUpper", func(_ *gostore.Context, doc map[string]any) (any, error) {
 		v, _ := doc["status"].(string)
 		return v + "!", nil
 	})
-	store.RegisterCompute("goAud", func(ctx *gostore.Context, docs []map[string]any) error {
+	store.RegisterCompute("goAud", func(_ *gostore.Context, docs []map[string]any) error {
 		for _, d := range docs {
 			if amt, ok := d["amount"].(float64); ok {
 				d["amountAud"] = amt * 15000

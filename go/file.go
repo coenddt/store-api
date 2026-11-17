@@ -3,6 +3,7 @@
 // 语义唯一依据：store-api/spec/01-routing.md、02-params.md、03-errors.md、05-response-headers.md。
 // 与 node/rust 端逐档对齐：未注入 resolver 501 → 空体 400 / 超限 413 / 白名单 400
 // → queryOne 空 404 → 字段空 404 → resolver 错误按 core 前缀分类 → 200。
+
 package storeapi
 
 import (
@@ -105,7 +106,7 @@ func serveUpload(
 		return
 	}
 	if len(body) == 0 {
-		writeError(w, emptyBody(fmt.Sprintf("上传请求体为空: POST /{resource}/{id}/file")))
+		writeError(w, emptyBody("上传请求体为空: POST /{resource}/{id}/file"))
 		return
 	}
 	if int64(len(body)) > limit {
@@ -287,7 +288,7 @@ func writebackData(rec map[string]any, fieldPath string, ref string) map[string]
 		}
 	}
 	segs := strings.Split(fieldPath, ".")
-	var cursor map[string]any = base
+	var cursor = base
 	for n := 1; n < len(segs); n++ {
 		if n == len(segs)-1 {
 			cursor[segs[n]] = ref

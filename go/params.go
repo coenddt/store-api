@@ -1,5 +1,6 @@
 // params.go —— 查询参数 → GQL params 绑定。
 // 规范依据：store-api/spec/02-params.md（多端逐字一致，改动必须先改 spec）。
+
 package storeapi
 
 import (

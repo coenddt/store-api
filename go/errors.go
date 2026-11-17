@@ -1,6 +1,7 @@
 // errors.go —— 错误 → HTTP 状态码映射。
 // 规范依据：store-api/spec/03-errors.md（判定顺序多端一致，改动必须先改 spec）。
 // 遵循 no-error-masking：message 原样透传、取不到置 null（禁伪造），成功响应不得带 error 字段。
+
 package storeapi
 
 import (
@@ -125,27 +126,28 @@ func writeError(w http.ResponseWriter, err error) {
 	var message any
 
 	var ae *adapterError
-	if ok := asAdapterError(err, &ae); ok {
+	switch {
+	case asAdapterError(err, &ae):
 		status, code, message = ae.Status, ae.Code, ae.Message
-	} else if isPermissionError(err) {
+	case isPermissionError(err):
 		status, code, message = http.StatusForbidden, permCode(err), err.Error()
-	} else if isNoContextError(err) {
+	case isNoContextError(err):
 		// spec/03 判定顺序第 3 层：权限类同档 —— NoContext（core 稳定前缀
 		// ERR_NO_CONTEXT:，machine code `no_context`）⇒ 403，与 PermissionError 同档。
 		status, code, message = http.StatusForbidden, "no_context", err.Error()
-	} else if isGqlParseError(err) {
+	case isGqlParseError(err):
 		// spec/03 判定顺序第 3 层：GQL 解析失败 → 400 GQL_PARSE（message 剥前缀取原文）
 		status, code, message = http.StatusBadRequest, "GQL_PARSE", gqlParseMessage(err)
-	} else if isNotFoundError(err) {
+	case isNotFoundError(err):
 		// spec/03 判定顺序第 4 层（v2 收口）：写探针未命中（ERR_NOT_FOUND:）⇒
 		// 「资源不存在统一 404」；code 保留 core machine code `not_found`，message 原样透传。
 		status, code, message = http.StatusNotFound, "not_found", err.Error()
-	} else if isResourceNotFoundError(err) {
+	case isResourceNotFoundError(err):
 		// spec/03 判定顺序第 4 层：resolver 读取时资源无任何可读副本
 		// （ERR_RESOURCE_NOT_FOUND:）⇒ 404 NOT_FOUND，message 剥前缀取原文。
 		status, code, message = http.StatusNotFound, "NOT_FOUND",
 			strings.TrimPrefix(err.Error(), resourceNotFoundPrefix)
-	} else {
+	default:
 		// 其余 store 错误（数据库、连接、方言等）500 透传；message 为空时显式 null
 		status, code = http.StatusInternalServerError, "STORE_ERROR"
 		if err != nil {

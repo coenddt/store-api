@@ -2,6 +2,7 @@
 //
 // 路由/参数/错误/上下文语义全部以 ../store-api/spec/*.md 为唯一依据（多端 parity，改动先改 spec）。
 // 设计哲学：REST 只是 GQL 的 HTTP 皮 —— 适配层零语义发明，凡 store 没有的语义本层一律不提供。
+
 package storeapi
 
 import (
