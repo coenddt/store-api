@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"time"
 
 	gostore "github.com/coenddt/go-store"
 	storeapi "github.com/coenddt/store-api-go"
@@ -61,7 +62,15 @@ func main() {
 	}), "storeapi.New")
 
 	fmt.Println("REST 服务已就绪: http://127.0.0.1:8091/api/order （文件库 demo.db）")
-	fmt.Println(http.ListenAndServe("127.0.0.1:8091", mux))
+	srv := &http.Server{
+		Addr:              "127.0.0.1:8091",
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second, // G114：慢速连接防悬挂（无超时 server 是安全缺陷）
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	fmt.Println(srv.ListenAndServe())
 }
 
 func must(err error, what string) {

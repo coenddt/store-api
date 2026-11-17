@@ -120,6 +120,8 @@ func projectionFor(st *gostore.Store, collection string) string {
 	return ""
 }
 
+// New 把 REST 适配层挂到 mux（spec/00）：按资源清单生成 get/list/create/update/delete
+// 路由；st 须为已 Register 的 go-store 实例，opts 走 normalizeOptions 补默认值。
 func New(mux *http.ServeMux, st *gostore.Store, opts Options) error {
 	if st == nil {
 		return fmt.Errorf("storeapi.New 需要 store（go-store 实例，须已 register）")

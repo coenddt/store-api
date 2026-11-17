@@ -1,0 +1,76 @@
+name: ci
+
+# 三端测试门禁:go(go test)/ node / python。node/py 端沿用各自测试命令;
+# go 端真实构建 rust dll 后 e2e 全链路真跑(不再依赖「dll 缺失 ⇒ skip」的空转门禁)。
+#
+# 目录布局:go.mod 的 replace 指向 ../../go-store(相对 go/),CI 单仓库 ⇒ 克隆到
+# 相对位置(<workspace 上一级>/go-store);go-store 的 defaultLibraryPath 以包目录为
+# 基准探测 ../../rust-store/target/{release,debug}。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: go tests
+    # go-store 的 FFI 加载是 Windows 专属(load_windows.go),Linux 编译不过
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+      - name: Clone go-store (for replace)
+        run: git clone --depth 1 https://github.com/coenddt/go-store.git ../go-store
+      - name: Clone rust-store (core-ffi cdylib)
+        run: git clone --depth 1 https://github.com/coenddt/rust-store.git ../rust-store
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build core-ffi cdylib
+        working-directory: ../rust-store
+        run: cargo build -p rust-store-ffi --locked
+      - name: Test
+        working-directory: go
+        env:
+          RUST_STORE_FFI: ${{ github.workspace }}\..\rust-store\target\debug\rust_store_ffi.dll
+        run: go test ./... -count=1
+
+  node:
+    name: node tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: node
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install
+        run: npm install --no-fund --no-audit
+      - name: Test
+        run: npm test
+
+  py:
+    name: python tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: py
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Test
+        run: python -m pytest -q
