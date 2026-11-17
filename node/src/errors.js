@@ -47,6 +47,7 @@ function fallbackStoreCode(code, err) {
   return code || (err && err.name) || 'STORE_ERROR';
 }
 
+/** 错误 → 分类码：字符串 / err.code / message 的 ERR_* 稳定前缀 → 兜底（code → 类名 → STORE_ERROR） */
 function storeCode(err) {
   const raw = typeof err === 'string' ? err : null;
   const code = raw || (err && err.code);
@@ -54,6 +55,7 @@ function storeCode(err) {
   return prefixStoreCode(code) || prefixStoreCode(message) || fallbackStoreCode(code, err);
 }
 
+/** 构造 INVALID_BODY 错误（请求体非 JSON 对象） */
 function invalidBody(message) {
   /** @type {Error & { code?: string }} */
   const err = new Error(message);
@@ -61,6 +63,7 @@ function invalidBody(message) {
   return err;
 }
 
+/** 构造 NOT_FOUND 错误（记录不存在） */
 function notFound(message) {
   /** @type {Error & { code?: string }} */
   const err = new Error(message);
@@ -69,6 +72,7 @@ function notFound(message) {
 }
 
 // ── 资源字节上传/下载守卫工厂（spec/03-errors.md） ──
+/** 构造 EMPTY_BODY 错误（上传字节体为空） */
 function emptyBody(message) {
   /** @type {Error & { code?: string }} */
   const err = new Error(message == null ? '上传请求体为空' : message);
@@ -76,6 +80,7 @@ function emptyBody(message) {
   return err;
 }
 
+/** 构造 UPLOAD_TOO_LARGE 错误（字节体超上限） */
 function tooLarge(message) {
   /** @type {Error & { code?: string }} */
   const err = new Error(message == null ? '上传字节体超过上限' : message);
@@ -83,6 +88,7 @@ function tooLarge(message) {
   return err;
 }
 
+/** 构造 UPLOAD_NOT_CONFIGURED 错误（未注入 uploadResolver） */
 function uploadNotConfigured(message) {
   /** @type {Error & { code?: string }} */
   const err = new Error(message == null ? '未注入 uploadResolver' : message);
@@ -90,6 +96,7 @@ function uploadNotConfigured(message) {
   return err;
 }
 
+/** 构造 FILE_NOT_CONFIGURED 错误（未注入 fileResolver） */
 function fileNotConfigured(message) {
   /** @type {Error & { code?: string }} */
   const err = new Error(message == null ? '未注入 fileResolver' : message);

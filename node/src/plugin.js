@@ -52,6 +52,7 @@ function requireWithScope() {
 }
 
 // 点路径取字段（决策 C）：'images.full' → rec.images.full；任一段缺失 → undefined
+/** 点路径取字段（'images.full' → rec.images.full；任一段缺失 → undefined） */
 function pickField(rec, fieldPath, fileField) {
   if (rec == null) return undefined;
   if (!fieldPath) return rec[fileField];
@@ -60,6 +61,7 @@ function pickField(rec, fieldPath, fileField) {
 
 // 请求级字段路径：?field= 优先，缺省回落插件级 fileField（spec/02-params.md）。
 // 上传（写）必须命中 schema 白名单；下载（读）不限制（决策 S3）。
+/** 请求级字段路径：?field= 优先、缺省回落插件级 fileField；写路径校验白名单（决策 S3） */
 function fieldPathOf(req, allowed, fileField) {
   const f = req.query && req.query.field;
   if (!(typeof f === 'string' && f !== '')) return fileField;
@@ -75,6 +77,7 @@ function fieldPathOf(req, allowed, fileField) {
 }
 
 // 上传字节体（parser 已缓冲为 Buffer；非 Buffer / 空 → 400 EMPTY_BODY；超限 → 413 UPLOAD_TOO_LARGE）
+/** 上传字节体守卫：非 Buffer / 空 → EMPTY_BODY；超限 → UPLOAD_TOO_LARGE */
 function requireUploadBody(req, uploadLimit) {
   const bytes = Buffer.isBuffer(req.body) ? req.body : null;
   if (!bytes || bytes.length === 0) throw emptyBody(`上传请求体为空: ${req.method} ${req.url}`);
@@ -82,6 +85,7 @@ function requireUploadBody(req, uploadLimit) {
   return bytes;
 }
 
+/** JSON 请求体守卫（非对象 / 数组 → INVALID_BODY） */
 function requireBody(body) {
   if (body == null || typeof body !== 'object' || Array.isArray(body)) {
     throw invalidBody('请求体必须是 JSON 对象');
@@ -98,6 +102,7 @@ function schemaFields(store, name) {
   return (meta && meta.fields) || {};
 }
 
+/** fields 键集合 → 显式投影串「 { f1, f2 }」；空 → 空串（只回 _id） */
 function schemaProjectionFrom(fields) {
   const keys = Object.keys(fields);
   return keys.length ? ` { ${keys.join(', ')} }` : '';
@@ -172,6 +177,7 @@ function resolvePluginOpts(opts) {
 // fail-secure 装配守卫：宿主已开启上下文强制却未配 contextProvider 时，装配期即拒绝
 // （fail-fast）。否则服务能启动、每个请求却在运行期以 ERR_NO_CONTEXT 失败——
 // 配置错误被推迟成运行时事故（no-error-masking：不允许静默带错运行）。
+/** fail-secure 装配守卫：已开 requireContext 却无 contextProvider ⇒ 装配期 ERR_SECURE_CONFIG */
 function assertSecureConfig(store, contextProvider) {
   if (typeof store.requireContext !== 'function' || !store.requireContext() || contextProvider) return;
   throw new Error(
@@ -183,6 +189,7 @@ function assertSecureConfig(store, contextProvider) {
 
 // R2-04 §7：policyProvider 注入时宿主必须经门面导出 base 引用（store.baseView()）；
 // 皮侧禁自持 Registry（A-2 否决路线），缺能力即装配期显式失败（fail-fast，禁静默降级）。
+/** policyProvider 装配守卫：宿主须提供 store.baseView()，缺失即 fail-fast（R2-04 §7） */
 function assertPolicyConfig(policyProvider, store) {
   if (!policyProvider || typeof store.baseView === 'function') return;
   throw new Error(
@@ -194,9 +201,11 @@ function assertPolicyConfig(policyProvider, store) {
 // R2-04 §4.1 请求入口作用域化（可选注入）：policyProvider(ctx) → overrides →
 // base.withPolicy(overrides) 派生视图 → withScope({ view }) 执行既有 handler。
 // 未注入走原路径（A7 逐字节一致）；provider 抛错原样冒泡至单一错误出口（禁吞）。
+/** 请求入口作用域化：policyProvider → withPolicy 派生视图 → withScope 执行 handler */
 function makeScoped(runtime) {
   const { store, policyProvider, withScopeFn } = runtime;
   return (handler) => async (req, reply) => {
+    /** 单请求执行体：无 policyProvider 走原路径，否则派生视图后进作用域（A7 逐字节一致） */
     const run = () => {
       if (!policyProvider) return handler(req, reply);
       const overrides = policyProvider(req.storeCtx ?? null);
@@ -214,6 +223,7 @@ function makeScoped(runtime) {
 // 必须**无条件**注册：否则未注入 uploadResolver 时 octet-stream 请求会在 parser 阶段被 Fastify 拒（415），
 // 永远到不了 handler，无法按 spec/03 判定顺序第 1 层返回 501 UPLOAD_NOT_CONFIGURED（A5）。
 // 同实例重复注册同类型 Fastify 会抛，故用 hasContentTypeParser 兜一层。
+/** 注册 octet-stream 缓冲 parser（无条件 + 幂等，保证未注入 uploadResolver 时能到 501 判定层） */
 function registerOctetParser(fastify, uploadLimit) {
   if (fastify.hasContentTypeParser('application/octet-stream')) return;
   fastify.addContentTypeParser(
@@ -223,6 +233,7 @@ function registerOctetParser(fastify, uploadLimit) {
   );
 }
 
+/** onRequest 钩子：解析身份并 setContext（PermissionError → 403，其余 → 401 CONTEXT_ERROR） */
 function attachContextHook(fastify, runtime) {
   const { store, contextProvider, PermissionErrorClass } = runtime;
   fastify.addHook('onRequest', async (req) => {
@@ -247,6 +258,7 @@ function attachContextHook(fastify, runtime) {
 
 // B6：`x-cache` 响应头注记位——取值唯一来源为宿主 store.cacheStatus（未实现时恒 BYPASS）。
 // 覆盖所有响应（含错误响应）。非法值回落 BYPASS（宿主侧已对非法/异常走反馈通道留痕）。
+/** onSend 钩子：写 x-cache 与 x-store-degraded 注记（非法值回落 BYPASS） */
 function attachHeaderHook(fastify, store) {
   const CACHE_VALUES = ['HIT', 'MISS', 'BYPASS'];
   fastify.addHook('onSend', async (req, reply, payload) => {
@@ -326,6 +338,7 @@ function registerFileRoutes(fastify, runtime, ctx) {
 function registerResourceRoutes(fastify, runtime, name) {
   const { store, idField, scoped } = runtime;
   const base = `/${name}`;
+  /** 单条 GQL 条件参数：{ c0: { idField: id } } */
   const oneParams = (id) => ({ c0: { [idField]: id } });
   // 显式投影（spec/01+02）：GQL 省略投影段 = 只返回 _id（三端 core 契约）。
   // 列表路由仅在 q 缺失时用它；q 存在时投影完全由 q 决定，适配层不追加。
