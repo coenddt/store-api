@@ -25,9 +25,8 @@ function filterArchived(names) {
 /** nodejs-store 是 optional peer：仅在未显式传入 errors.PermissionError 时才加载 */
 function requirePermissionError() {
   try {
-    // eslint-disable-next-line global-require
     return require('nodejs-store').PermissionError;
-  } catch (e) {
+  } catch {
     const err = new Error(
       'store-api-node 需要 PermissionError 类：安装 nodejs-store，或在插件选项传 errors.PermissionError'
     );
@@ -39,9 +38,8 @@ function requirePermissionError() {
 /** withScope 作用域原语来源（nodejs-store optional peer；仅注入 policyProvider 时才加载） */
 function requireWithScope() {
   try {
-    // eslint-disable-next-line global-require
     return require('nodejs-store').withScope;
-  } catch (e) {
+  } catch {
     const err = new Error('注入 policyProvider 需要 nodejs-store 的 withScope 作用域原语（optional peer）');
     err.code = 'DEPENDENCY_MISSING';
     throw err;
@@ -291,7 +289,7 @@ async function storeApiPlugin(fastify, opts) {
     fastify.post(`${base}/:id/file`, scoped(async (req) => {
       // spec/03 判定顺序第 1 层：未注入 uploadResolver → 501
       if (!uploadResolver) throw uploadNotConfigured(`POST ${base}/:id/file 未注入 uploadResolver`);
-      const bytes = requireUploadBody(req); // 空体 400 / 超限 413
+      requireUploadBody(req); // 空体 400 / 超限 413（仅校验，返回值不使用）
       const fp = fieldPathOf(req, allowedFields);
       const rec = await store.queryOne(
         `${name}($condition: @c0)${proj}`,
