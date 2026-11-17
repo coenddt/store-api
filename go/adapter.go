@@ -85,10 +85,9 @@ func FilterArchived(names []string) []string {
 //	mux := http.NewServeMux()
 //	storeapi.New(mux, store, storeapi.Options{Prefix: "/api"})
 //	http.ListenAndServe(":3000", mux)
-func New(mux *http.ServeMux, st *gostore.Store, opts Options) error {
-	if st == nil {
-		return fmt.Errorf("storeapi.New 需要 store（go-store 实例，须已 register）")
-	}
+//
+// normalizeOptions 选项默认值回填（IDField/FileField/UploadLimit，spec/01/02/03 默认档）。
+func normalizeOptions(opts Options) Options {
 	if opts.IDField == "" {
 		opts.IDField = "_id"
 	}
@@ -98,149 +97,173 @@ func New(mux *http.ServeMux, st *gostore.Store, opts Options) error {
 	if opts.UploadLimit <= 0 {
 		opts.UploadLimit = defaultUploadLimit
 	}
+	return opts
+}
+
+// resolveResourceNames 资源清单解析：显式 opts.Resources 优先，否则读 schema 列表并过滤归档表。
+func resolveResourceNames(st *gostore.Store, opts Options) ([]string, error) {
+	if opts.Resources != nil {
+		return opts.Resources, nil
+	}
+	list, err := st.ListSchemas()
+	if err != nil {
+		return nil, fmt.Errorf("storeapi.New 读取 schema 列表失败: %w", err)
+	}
+	return FilterArchived(list), nil
+}
+
+// projectionFor GQL 投影段（spec/01+02：投影取自 schema 的 fields 键列表；fields 为空时省略投影段）。
+func projectionFor(st *gostore.Store, collection string) string {
+	if keys := st.SchemaFieldsKeys(collection); len(keys) > 0 {
+		return " { " + strings.Join(keys, ", ") + " }"
+	}
+	return ""
+}
+
+func New(mux *http.ServeMux, st *gostore.Store, opts Options) error {
+	if st == nil {
+		return fmt.Errorf("storeapi.New 需要 store（go-store 实例，须已 register）")
+	}
+	opts = normalizeOptions(opts)
 	prefix := strings.TrimSuffix(opts.Prefix, "/")
 
-	names := opts.Resources
-	if names == nil {
-		list, err := st.ListSchemas()
-		if err != nil {
-			return fmt.Errorf("storeapi.New 读取 schema 列表失败: %w", err)
-		}
-		names = FilterArchived(list)
+	names, err := resolveResourceNames(st, opts)
+	if err != nil {
+		return err
 	}
 
 	// 投影段缓存（spec/01+02：投影取自 schema 的 fields 键列表；fields 为空时省略投影段）
 	projections := make(map[string]string, len(names))
 	for _, name := range names {
-		if keys := st.SchemaFieldsKeys(name); len(keys) > 0 {
-			projections[name] = " { " + strings.Join(keys, ", ") + " }"
+		if p := projectionFor(st, name); p != "" {
+			projections[name] = p
 		}
 	}
 
 	for _, name := range names {
-		collection := name
-		idField := opts.IDField
-		base := prefix + "/" + name
-		// 上传可写点路径白名单（spec/02：只含标量 string/file，object 下钻；_id / $ 前缀 / 原型污染段排除）
-		allowedFields := allowedFieldPaths(st.SchemaFields(collection))
-
-		handler := func(serve func(w http.ResponseWriter, r *http.Request, ctx *gostore.Context)) http.HandlerFunc {
-			return func(w http.ResponseWriter, r *http.Request) {
-				// spec/04：provider 错误优先分类（403/401），之后业务错误走各自映射。
-				// （资源防御无需显式守卫：本适配器按已知资源注册具体路由，未注册名
-				// 天然 404——与 rust 版通配路由 {resource} 需 RESOURCE_NOT_FOUND 守卫的形态不同。）
-				ctx := (*gostore.Context)(nil)
-				if opts.ContextProvider != nil {
-					c, err := opts.ContextProvider(r)
-					if err != nil {
-						writeError(w, mapContextError(err))
-						return
-					}
-					ctx = c
-				}
-				serve(w, r, ctx)
-			}
-		}
-
-		// GET /{resource} —— 列表（q 透传 + p.* 绑定；spec/02）
-		mux.HandleFunc("GET "+base, handler(func(w http.ResponseWriter, r *http.Request, ctx *gostore.Context) {
-			params, err := parseQueryParams(r.URL.Query())
-			if err != nil {
-				writeError(w, err)
-				return
-			}
-			// spec/01+02：q 缺失 → 全字段投影（省略投影 = 只回 _id）；q 存在 → 投影由 q 决定
-			gql := collection + r.URL.Query().Get("q")
-			if r.URL.Query().Get("q") == "" {
-				gql = collection + projections[collection]
-			}
-			rows, err := st.Query(r.Context(), gql, params, ctx)
-			if err != nil {
-				writeError(w, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"data": rows})
-		}))
-
-		// GET /{resource}/{id} —— 单条（spec/01 主键等值条件）。
-		// 投影段取自 schema 元数据的 fields 键列表（spec/01 明文），fields 为空时省略投影段。
-		projection := ""
-		if keys := st.SchemaFieldsKeys(collection); len(keys) > 0 {
-			projection = " { " + strings.Join(keys, ", ") + " }"
-		}
-		mux.HandleFunc("GET "+base+"/{id}", handler(func(w http.ResponseWriter, r *http.Request, ctx *gostore.Context) {
-			id := r.PathValue("id")
-			one, err := st.QueryOne(r.Context(),
-				fmt.Sprintf("%s($condition: @c0)%s", collection, projection),
-				map[string]any{"c0": map[string]any{idField: id}},
-				ctx)
-			if err != nil {
-				writeError(w, err)
-				return
-			}
-			if one == nil {
-				writeError(w, notFound(fmt.Sprintf("记录不存在: %s=%s", idField, id)))
-				return
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"data": one})
-		}))
-
-		// POST /{resource} —— 插入（201）
-		mux.HandleFunc("POST "+base, handler(func(w http.ResponseWriter, r *http.Request, ctx *gostore.Context) {
-			body, err := requireBody(r)
-			if err != nil {
-				writeError(w, err)
-				return
-			}
-			doc, err := st.Insert(r.Context(), collection, body, ctx)
-			if err != nil {
-				writeError(w, err)
-				return
-			}
-			writeJSON(w, http.StatusCreated, map[string]any{"data": doc})
-		}))
-
-		// PATCH /{resource}/{id} —— 部分更新（spec/01：不提供 PUT——store 无全量替换语义）
-		mux.HandleFunc("PATCH "+base+"/{id}", handler(func(w http.ResponseWriter, r *http.Request, ctx *gostore.Context) {
-			body, err := requireBody(r)
-			if err != nil {
-				writeError(w, err)
-				return
-			}
-			id := r.PathValue("id")
-			doc, err := st.Update(r.Context(), collection,
-				map[string]any{idField: id}, body, ctx)
-			if err != nil {
-				writeError(w, err)
-				return
-			}
-			// spec/03：update 影响 0 行返回 200 与 store 原始结果（null），是否业务异常由调用方判断
-			writeJSON(w, http.StatusOK, map[string]any{"data": doc})
-		}))
-
-		// DELETE /{resource}/{id} —— 删除（归档编排）
-		mux.HandleFunc("DELETE "+base+"/{id}", handler(func(w http.ResponseWriter, r *http.Request, ctx *gostore.Context) {
-			id := r.PathValue("id")
-			out, err := st.Remove(r.Context(), collection,
-				map[string]any{idField: id}, ctx)
-			if err != nil {
-				writeError(w, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"data": out})
-		}))
-
-		// GET /{resource}/{id}/file —— 下载（spec/01/03/05）
-		mux.HandleFunc("GET "+base+"/{id}/file", handler(func(w http.ResponseWriter, r *http.Request, ctx *gostore.Context) {
-			serveDownload(w, r, ctx, st, opts, collection, idField)
-		}))
-
-		// POST /{resource}/{id}/file —— 上传（spec/01/02/03）
-		mux.HandleFunc("POST "+base+"/{id}/file", handler(func(w http.ResponseWriter, r *http.Request, ctx *gostore.Context) {
-			serveUpload(w, r, ctx, st, opts, collection, idField, allowedFields)
-		}))
+		registerResource(mux, st, opts, prefix, name, projections)
 	}
 	return nil
+}
+
+// registerResource 为单个资源注册 CRUD + file 子路由（spec/01/02/03 路由表）。
+func registerResource(mux *http.ServeMux, st *gostore.Store, opts Options, prefix, collection string, projections map[string]string) {
+	idField := opts.IDField
+	base := prefix + "/" + collection
+	// 上传可写点路径白名单（spec/02：只含标量 string/file，object 下钻；_id / $ 前缀 / 原型污染段排除）
+	allowedFields := allowedFieldPaths(st.SchemaFields(collection))
+
+	handler := func(serve func(w http.ResponseWriter, r *http.Request, ctx *gostore.Context)) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			// spec/04：provider 错误优先分类（403/401），之后业务错误走各自映射。
+			// （资源防御无需显式守卫：本适配器按已知资源注册具体路由，未注册名
+			// 天然 404——与 rust 版通配路由 {resource} 需 RESOURCE_NOT_FOUND 守卫的形态不同。）
+			ctx := (*gostore.Context)(nil)
+			if opts.ContextProvider != nil {
+				c, err := opts.ContextProvider(r)
+				if err != nil {
+					writeError(w, mapContextError(err))
+					return
+				}
+				ctx = c
+			}
+			serve(w, r, ctx)
+		}
+	}
+
+	// GET /{resource} —— 列表（q 透传 + p.* 绑定；spec/02）
+	mux.HandleFunc("GET "+base, handler(func(w http.ResponseWriter, r *http.Request, ctx *gostore.Context) {
+		params, err := parseQueryParams(r.URL.Query())
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		// spec/01+02：q 缺失 → 全字段投影（省略投影 = 只回 _id）；q 存在 → 投影由 q 决定
+		gql := collection + r.URL.Query().Get("q")
+		if r.URL.Query().Get("q") == "" {
+			gql = collection + projections[collection]
+		}
+		rows, err := st.Query(r.Context(), gql, params, ctx)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"data": rows})
+	}))
+
+	// GET /{resource}/{id} —— 单条（spec/01 主键等值条件）。
+	// 投影段取自 schema 元数据的 fields 键列表（spec/01 明文），fields 为空时省略投影段。
+	mux.HandleFunc("GET "+base+"/{id}", handler(func(w http.ResponseWriter, r *http.Request, ctx *gostore.Context) {
+		id := r.PathValue("id")
+		one, err := st.QueryOne(r.Context(),
+			fmt.Sprintf("%s($condition: @c0)%s", collection, projections[collection]),
+			map[string]any{"c0": map[string]any{idField: id}},
+			ctx)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if one == nil {
+			writeError(w, notFound(fmt.Sprintf("记录不存在: %s=%s", idField, id)))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"data": one})
+	}))
+
+	// POST /{resource} —— 插入（201）
+	mux.HandleFunc("POST "+base, handler(func(w http.ResponseWriter, r *http.Request, ctx *gostore.Context) {
+		body, err := requireBody(r)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		doc, err := st.Insert(r.Context(), collection, body, ctx)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"data": doc})
+	}))
+
+	// PATCH /{resource}/{id} —— 部分更新（spec/01：不提供 PUT——store 无全量替换语义）
+	mux.HandleFunc("PATCH "+base+"/{id}", handler(func(w http.ResponseWriter, r *http.Request, ctx *gostore.Context) {
+		body, err := requireBody(r)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		id := r.PathValue("id")
+		doc, err := st.Update(r.Context(), collection,
+			map[string]any{idField: id}, body, ctx)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		// spec/03：update 影响 0 行返回 200 与 store 原始结果（null），是否业务异常由调用方判断
+		writeJSON(w, http.StatusOK, map[string]any{"data": doc})
+	}))
+
+	// DELETE /{resource}/{id} —— 删除（归档编排）
+	mux.HandleFunc("DELETE "+base+"/{id}", handler(func(w http.ResponseWriter, r *http.Request, ctx *gostore.Context) {
+		id := r.PathValue("id")
+		out, err := st.Remove(r.Context(), collection,
+			map[string]any{idField: id}, ctx)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"data": out})
+	}))
+
+	// GET /{resource}/{id}/file —— 下载（spec/01/03/05）
+	mux.HandleFunc("GET "+base+"/{id}/file", handler(func(w http.ResponseWriter, r *http.Request, ctx *gostore.Context) {
+		serveDownload(w, r, ctx, st, opts, collection, idField)
+	}))
+
+	// POST /{resource}/{id}/file —— 上传（spec/01/02/03）
+	mux.HandleFunc("POST "+base+"/{id}/file", handler(func(w http.ResponseWriter, r *http.Request, ctx *gostore.Context) {
+		serveUpload(w, r, ctx, st, opts, collection, idField, allowedFields)
+	}))
 }
 
 // requireBody 请求体守卫（spec/01：必须 JSON 对象；缺失/非对象 ⇒ 400 INVALID_BODY）。

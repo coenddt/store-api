@@ -3,7 +3,6 @@
 package storeapi
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -95,10 +94,17 @@ func doJSON(t *testing.T, method, rawURL, body string) (int, map[string]any) {
 
 func TestRESTFullCRUD(t *testing.T) {
 	srv, _ := freshServer(t, Options{Prefix: "/api"})
-	ctx := context.Background()
-	_ = ctx
+	id := restCreateRecord(t, srv)
+	restListWithCompute(t, srv)
+	restGetOnePaths(t, srv, id)
+	restPatchPaths(t, srv, id)
+	restDeleteArchive(t, srv, id)
+	restGqlParseError(t, srv)
+}
 
-	// POST → 201 + 计算列不在写路径
+// restCreateRecord POST → 201 + 计算列不在写路径，返回创建的 _id。
+func restCreateRecord(t *testing.T, srv *httptest.Server) string {
+	t.Helper()
 	code, body := doJSON(t, "POST", srv.URL+"/api/order",
 		`{"status":"paid","amount":2.5,"owner":"u1"}`)
 	if code != 201 {
@@ -108,12 +114,16 @@ func TestRESTFullCRUD(t *testing.T) {
 	if id == "" {
 		t.Fatalf("POST 返回缺 _id: %v", body)
 	}
+	return id
+}
 
-	// GET 列表（q 条件 + p.* 绑定）→ 计算列在出参
+// restListWithCompute GET 列表（q 条件 + p.* 绑定）→ 计算列在出参。
+func restListWithCompute(t *testing.T, srv *httptest.Server) {
+	t.Helper()
 	listQuery := url.Values{}
 	listQuery.Set("q", "($condition: @c0){ status, statusUpper, amount, owner }")
 	listQuery.Set("p.c0", `{"amount":{"$gte":1}}`)
-	code, body = doJSON(t, "GET", srv.URL+"/api/order?"+listQuery.Encode(), "")
+	code, body := doJSON(t, "GET", srv.URL+"/api/order?"+listQuery.Encode(), "")
 	if code != 200 {
 		t.Fatalf("GET 列表应 200, got %d: %v", code, body)
 	}
@@ -125,14 +135,16 @@ func TestRESTFullCRUD(t *testing.T) {
 	if r0["statusUpper"] != "paid!" {
 		t.Fatalf("计算列 statusUpper = %v", r0["statusUpper"])
 	}
+}
 
-	// GET 单条（主键路由）
-	code, body = doJSON(t, "GET", srv.URL+"/api/order/"+id, "")
+// restGetOnePaths GET 单条（主键路由）命中 + 未命中 → 404 NOT_FOUND。
+func restGetOnePaths(t *testing.T, srv *httptest.Server, id string) {
+	t.Helper()
+	code, body := doJSON(t, "GET", srv.URL+"/api/order/"+id, "")
 	if code != 200 || body["data"].(map[string]any)["_id"] != id {
 		t.Fatalf("GET 单条: %d %v", code, body)
 	}
 
-	// GET 单条未命中 → 404 NOT_FOUND
 	code, body = doJSON(t, "GET", srv.URL+"/api/order/nope", "")
 	if code != 404 {
 		t.Fatalf("未命中应 404, got %d: %v", code, body)
@@ -141,21 +153,26 @@ func TestRESTFullCRUD(t *testing.T) {
 	if errObj["code"] != "NOT_FOUND" {
 		t.Fatalf("404 code = %v", errObj["code"])
 	}
+}
 
-	// PATCH 部分更新
-	code, body = doJSON(t, "PATCH", srv.URL+"/api/order/"+id, `{"status":"shipped"}`)
+// restPatchPaths PATCH 命中 + 未命中 → 200 + data:null（spec/03：0 行不算错误）。
+func restPatchPaths(t *testing.T, srv *httptest.Server, id string) {
+	t.Helper()
+	code, body := doJSON(t, "PATCH", srv.URL+"/api/order/"+id, `{"status":"shipped"}`)
 	if code != 200 || body["data"].(map[string]any)["status"] != "shipped" {
 		t.Fatalf("PATCH: %d %v", code, body)
 	}
 
-	// PATCH 未命中 → 200 + data:null（spec/03：0 行不算错误）
 	code, body = doJSON(t, "PATCH", srv.URL+"/api/order/nope", `{"status":"x"}`)
 	if code != 200 || body["data"] != nil {
 		t.Fatalf("PATCH 未命中应 200+null: %d %v", code, body)
 	}
+}
 
-	// DELETE → 归档 + 删除计数
-	code, body = doJSON(t, "DELETE", srv.URL+"/api/order/"+id, "")
+// restDeleteArchive DELETE → 归档 + 删除计数。
+func restDeleteArchive(t *testing.T, srv *httptest.Server, id string) {
+	t.Helper()
+	code, body := doJSON(t, "DELETE", srv.URL+"/api/order/"+id, "")
 	if code != 200 {
 		t.Fatalf("DELETE 应 200: %d %v", code, body)
 	}
@@ -163,11 +180,14 @@ func TestRESTFullCRUD(t *testing.T) {
 	if data["deletedCount"] != float64(1) || data["archivedCount"] != float64(1) {
 		t.Fatalf("DELETE 计数: %v", data)
 	}
+}
 
-	// GQL 解析失败 → 400 GQL_PARSE（spec/03 v1 修订已四端落地：core ERR_GQL_PARSE 稳定前缀）
+// restGqlParseError GQL 解析失败 → 400 GQL_PARSE（spec/03 v1 修订已四端落地：core ERR_GQL_PARSE 稳定前缀）。
+func restGqlParseError(t *testing.T, srv *httptest.Server) {
+	t.Helper()
 	badQuery := url.Values{}
 	badQuery.Set("q", "($bogus")
-	code, body = doJSON(t, "GET", srv.URL+"/api/order?"+badQuery.Encode(), "")
+	code, body := doJSON(t, "GET", srv.URL+"/api/order?"+badQuery.Encode(), "")
 	if code != 400 {
 		t.Fatalf("GQL 解析失败应 400, got %d: %v", code, body)
 	}
@@ -333,20 +353,7 @@ func doBytes(t *testing.T, method, rawURL string, body []byte) (*http.Response, 
 // 501 → 413 / 400 EMPTY_BODY → 400 INVALID_PARAM → 404。
 func TestFileRouteErrorLadder(t *testing.T) {
 	// 档 1：未注入 resolver ⇒ 501（先于请求体判定）
-	unconfigured := freshFileServer(t, Options{Prefix: "/api"})
-	code, body := doJSON(t, "POST", unconfigured.URL+"/api/asset", `{"title":"t"}`)
-	if code != 201 {
-		t.Fatalf("前置建记录: %d %v", code, body)
-	}
-	id, _ := body["data"].(map[string]any)["_id"].(string)
-	resp, raw := doBytes(t, "GET", unconfigured.URL+"/api/asset/"+id+"/file", nil)
-	if resp.StatusCode != 501 || !strings.Contains(string(raw), "FILE_NOT_CONFIGURED") {
-		t.Fatalf("未注入 fileResolver 应 501 FILE_NOT_CONFIGURED: %d %s", resp.StatusCode, raw)
-	}
-	resp, raw = doBytes(t, "POST", unconfigured.URL+"/api/asset/"+id+"/file", []byte("x"))
-	if resp.StatusCode != 501 || !strings.Contains(string(raw), "UPLOAD_NOT_CONFIGURED") {
-		t.Fatalf("未注入 uploadResolver 应 501 UPLOAD_NOT_CONFIGURED: %d %s", resp.StatusCode, raw)
-	}
+	ladderUnconfigured(t)
 
 	// 档 2~5：注入 resolver，上限 4 字节
 	srv := freshFileServer(t, Options{
@@ -359,13 +366,42 @@ func TestFileRouteErrorLadder(t *testing.T) {
 			return &UploadOut{Ref: "ref://mock"}, nil
 		},
 	})
-	code, body = doJSON(t, "POST", srv.URL+"/api/asset", `{"title":"t"}`)
+	id := ladderProbeRecord(t, srv, `{"title":"t"}`)
+	ladderBodyLimits(t, srv, id)
+	ladderDownloadDefaults(t, srv)
+	ladderEmptyField(t, srv)
+}
+
+// ladderProbeRecord 建 asset 记录并返回 _id（file 子路由各档位的前置）。
+func ladderProbeRecord(t *testing.T, srv *httptest.Server, doc string) string {
+	t.Helper()
+	code, body := doJSON(t, "POST", srv.URL+"/api/asset", doc)
 	if code != 201 {
 		t.Fatalf("前置建记录: %d %v", code, body)
 	}
-	id, _ = body["data"].(map[string]any)["_id"].(string)
+	id, _ := body["data"].(map[string]any)["_id"].(string)
+	return id
+}
 
-	resp, raw = doBytes(t, "POST", srv.URL+"/api/asset/"+id+"/file", nil)
+// ladderUnconfigured 档 1：未注入 resolver ⇒ 501（先于请求体判定）。
+func ladderUnconfigured(t *testing.T) {
+	t.Helper()
+	unconfigured := freshFileServer(t, Options{Prefix: "/api"})
+	id := ladderProbeRecord(t, unconfigured, `{"title":"t"}`)
+	resp, raw := doBytes(t, "GET", unconfigured.URL+"/api/asset/"+id+"/file", nil)
+	if resp.StatusCode != 501 || !strings.Contains(string(raw), "FILE_NOT_CONFIGURED") {
+		t.Fatalf("未注入 fileResolver 应 501 FILE_NOT_CONFIGURED: %d %s", resp.StatusCode, raw)
+	}
+	resp, raw = doBytes(t, "POST", unconfigured.URL+"/api/asset/"+id+"/file", []byte("x"))
+	if resp.StatusCode != 501 || !strings.Contains(string(raw), "UPLOAD_NOT_CONFIGURED") {
+		t.Fatalf("未注入 uploadResolver 应 501 UPLOAD_NOT_CONFIGURED: %d %s", resp.StatusCode, raw)
+	}
+}
+
+// ladderBodyLimits 档 2~5：EMPTY_BODY → 413 → INVALID_PARAM → 404（spec/03 判定顺序）。
+func ladderBodyLimits(t *testing.T, srv *httptest.Server, id string) {
+	t.Helper()
+	resp, raw := doBytes(t, "POST", srv.URL+"/api/asset/"+id+"/file", nil)
 	if resp.StatusCode != 400 || !strings.Contains(string(raw), "EMPTY_BODY") {
 		t.Fatalf("空体应 400 EMPTY_BODY: %d %s", resp.StatusCode, raw)
 	}
@@ -381,14 +417,13 @@ func TestFileRouteErrorLadder(t *testing.T) {
 	if resp.StatusCode != 404 || !strings.Contains(string(raw), "NOT_FOUND") {
 		t.Fatalf("记录不存在应 404 NOT_FOUND: %d %s", resp.StatusCode, raw)
 	}
+}
 
-	// 成功下载：字节流 + content-type/content-disposition 缺省值（spec/05）
-	code, body = doJSON(t, "POST", srv.URL+"/api/asset", `{"title":"t","file":"ref://x"}`)
-	if code != 201 {
-		t.Fatalf("前置建记录: %d %v", code, body)
-	}
-	id, _ = body["data"].(map[string]any)["_id"].(string)
-	resp, raw = doBytes(t, "GET", srv.URL+"/api/asset/"+id+"/file", nil)
+// ladderDownloadDefaults 成功下载：字节流 + content-type/content-disposition 缺省值（spec/05）。
+func ladderDownloadDefaults(t *testing.T, srv *httptest.Server) {
+	t.Helper()
+	id := ladderProbeRecord(t, srv, `{"title":"t","file":"ref://x"}`)
+	resp, raw := doBytes(t, "GET", srv.URL+"/api/asset/"+id+"/file", nil)
 	if resp.StatusCode != 200 || string(raw) != "mock-bytes" {
 		t.Fatalf("下载应 200 + 原始字节: %d %s", resp.StatusCode, raw)
 	}
@@ -398,14 +433,13 @@ func TestFileRouteErrorLadder(t *testing.T) {
 	if cd := resp.Header.Get("Content-Disposition"); cd != `attachment; filename="file"` {
 		t.Fatalf("缺省 content-disposition = %q", cd)
 	}
+}
 
-	// 字段为空 ⇒ 404（不调用 resolver）
-	code, body = doJSON(t, "POST", srv.URL+"/api/asset", `{"title":"t"}`)
-	if code != 201 {
-		t.Fatalf("前置建记录: %d %v", code, body)
-	}
-	id, _ = body["data"].(map[string]any)["_id"].(string)
-	resp, raw = doBytes(t, "GET", srv.URL+"/api/asset/"+id+"/file", nil)
+// ladderEmptyField 字段为空 ⇒ 404（不调用 resolver）。
+func ladderEmptyField(t *testing.T, srv *httptest.Server) {
+	t.Helper()
+	id := ladderProbeRecord(t, srv, `{"title":"t"}`)
+	resp, raw := doBytes(t, "GET", srv.URL+"/api/asset/"+id+"/file", nil)
 	if resp.StatusCode != 404 || !strings.Contains(string(raw), "NOT_FOUND") {
 		t.Fatalf("字段为空应 404 NOT_FOUND: %d %s", resp.StatusCode, raw)
 	}
