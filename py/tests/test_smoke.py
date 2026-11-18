@@ -1,6 +1,7 @@
 """smoke 测试：mock store（不连真实库），镜像 node/test/smoke.test.js 的用例矩阵。
 
 conformance 纪律：两端断言逐项对应，任何一端改动必须同步另一端。
+mock 桩与 ``build_app`` 在 ``support.py``（与 ``test_conformance.py`` 共用同一份）。
 """
 
 import sys
@@ -11,97 +12,16 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-# py-store 为 optional peer（跨仓源码直连，node 侧对应 junction link）
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "py-store" / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# support 内含 store-api-py / py-store 的 sys.path 注入，须先于 store_api_py 导入
+from support import MockPermissionError, MockStore, build_app  # noqa: E402
 
-from store_api_py import (
+from store_api_py import (  # noqa: E402
     ParamError,
-    create_app,
     filter_archived,
     parse_query_params,
 )
-from store_api_py.params import convert_value
-
-
-class MockPermissionError(Exception):
-    pass
-
-
-def _apply_set(row: dict, path: str, value):
-    """模拟 store $set 的点路径写入语义：'images.full' → row['images']['full']（Mongo $set {'a.b': v} 即嵌套写）。"""
-    if path.startswith("$"):
-        return  # 原生操作符（$inc/$unset 等）本 mock 不模拟
-    segs = path.split(".")
-    cur = row
-    for s in segs[:-1]:
-        if not isinstance(cur.get(s), dict):
-            cur[s] = {}
-        cur = cur[s]
-    cur[segs[-1]] = value
-
-
-class MockStore:
-    """mock store：只实现适配器调用面（query/query_one/insert/update/remove/list/set_context）。"""
-
-    PermissionError = MockPermissionError
-
-    def __init__(self):
-        self.rows: dict[str, dict] = {}
-        self.last_query: tuple | None = None
-        self.last_context = None
-
-    def list(self):
-        return ["user", "userDeleted"]
-
-    def get(self, name):
-        if name == "user":
-            return {
-                "name": "user",
-                "fields": {
-                    "name": {"type": "string"},
-                    "age": {"type": "number"},
-                    "images": {
-                        "type": "object",
-                        "fields": {"full": {"type": "string"}},
-                    },
-                },
-            }
-        raise KeyError(name)
-
-    def set_context(self, ctx):
-        self.last_context = ctx
-
-    async def query(self, gql, params=None):
-        self.last_query = (gql, params)
-        return list(self.rows.values())
-
-    async def query_one(self, gql, params=None):
-        self.last_query = (gql, params)
-        rid = (params or {}).get("c0", {}).get("_id")
-        return self.rows.get(rid)
-
-    async def insert(self, name, data):
-        rid = data.get("_id") or f"u{len(self.rows) + 1}"
-        row = {"_id": rid, **data}
-        self.rows[rid] = row
-        return row
-
-    async def update(self, name, cond, data):
-        row = self.rows.get(cond.get("_id"))
-        if row:
-            # 模拟 store 的 $set 语义：非 `$` 前缀键自动包 $set（py-store/src/py_store/crud/write.py），
-            # 键内点路径由后端寻址（Mongo $set {'a.b': v} 即嵌套写入）。
-            for k, v in data.items():
-                _apply_set(row, k, v)
-        return row
-
-    async def remove(self, name, cond):
-        return self.rows.pop(cond.get("_id"), None)
-
-
-def build_app(store, **extra):
-    return create_app(store, prefix="/api", **extra)
+from store_api_py.params import convert_value  # noqa: E402
 
 
 def test_secure_config_guard():

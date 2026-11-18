@@ -21,3 +21,17 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.10"
+# 与 py-store / store-grpc-py 同口径：薄适配层注解不全，先只挡「明显类型矛盾 + 已知崩溃点」
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+# py_store 是 optional peer（extra ``store``，仅 policy_provider 分支惰性导入），
+# 本包 CI 不安装宿主；用逐模块 override 而非全局 ignore_missing_imports——
+# 后者会连本包内部导入错误一并静默。
+[[tool.mypy.overrides]]
+module = ["py_store", "py_store.*"]
+ignore_missing_imports = true

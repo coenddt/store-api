@@ -102,10 +102,12 @@ def create_app(
             "ERR_POLICY_PROVIDER_CONFIG: 注入 policy_provider 需要宿主 store.base_view()"
             "（py-store 提供）；皮侧禁自持 Registry 派生视图（R2-04 §7）"
         )
-    _with_scope = None
     if policy_provider is not None:
         try:
-            from py_store import with_scope as _with_scope  # optional peer，惰性加载
+            # optional peer，惰性加载。不预声明 ``_with_scope = None``：该名字只在下方
+            # 同一 ``policy_provider is not None`` 分支内使用，预声明会让静态检查把它读成
+            # 「重复定义 + None 不可调用」两处假阳性（运行时行为与预声明完全一致）。
+            from py_store import with_scope as _with_scope
         except Exception as e:
             raise RuntimeError(
                 f"ERR_DEPENDENCY_MISSING: 注入 policy_provider 需要安装 py-store（with_scope）: {e}"
@@ -192,7 +194,9 @@ def create_app(
                 else {"degraded": False}
             )
         finally:
-            if token is not None:
+            # token 非 None 当且仅当 begin 可调用，此时 degraded_mod 必非 None；判空只为
+            # 让静态检查完成收窄（不改语义，也不会掩盖「begin 有而 end 缺失」的真实错误）
+            if token is not None and degraded_mod is not None:
                 degraded_mod.end(token)
         response.headers["x-store-degraded"] = (
             "true" if st.get("degraded") is True else "false"
