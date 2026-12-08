@@ -118,17 +118,17 @@ func errorPayload(code string, message any) map[string]any {
 	}
 }
 
-// writeError 单一错误出口（spec/03 判定顺序）：
-// 适配层守卫(400/404/401) → 权限前缀(403) → 其余 store 错误(500 透传)。
-func writeError(w http.ResponseWriter, err error) {
-	var status int
-	var code string
-	var message any
-
+// MapError 按 store-api/spec/03 返回 HTTP 状态、稳定 code 与原始 message。
+// 自定义端点与网关复用本函数，避免维护第三份错误码表。message 在无错误时为 null。
+func MapError(err error) (status int, code string, message any) {
 	var ae *adapterError
 	switch {
+	case err == nil:
+		return http.StatusInternalServerError, "STORE_ERROR", nil
 	case asAdapterError(err, &ae):
 		status, code, message = ae.Status, ae.Code, ae.Message
+	case strings.HasPrefix(err.Error(), "CONTEXT_ERROR:"):
+		status, code, message = http.StatusUnauthorized, "CONTEXT_ERROR", strings.TrimPrefix(err.Error(), "CONTEXT_ERROR:")
 	case isPermissionError(err):
 		status, code, message = http.StatusForbidden, permCode(err), err.Error()
 	case isNoContextError(err):
@@ -155,6 +155,12 @@ func writeError(w http.ResponseWriter, err error) {
 		}
 	}
 
+	return status, code, message
+}
+
+// writeError 单一错误出口（spec/03）。
+func writeError(w http.ResponseWriter, err error) {
+	status, code, message := MapError(err)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	enc := json.NewEncoder(w)
