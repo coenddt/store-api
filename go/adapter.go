@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	gostore "github.com/coenddt/go-store"
+	"github.com/coenddt/go-store/cachestatus"
 )
 
 // Options 适配器选项（语义对齐 store-api-node / store-api-py）。
@@ -37,6 +38,9 @@ type Options struct {
 	UploadResolver func(r *http.Request, rec map[string]any, id string) (*UploadOut, error)
 	// UploadLimit 上传字节体上限（字节；<=0 取 32MiB，与 node 端缺省一致）。
 	UploadLimit int64
+	// CacheStatus 可选请求级 provider；nil 使用 cachestatus 包的进程级 provider。
+	// Provider 在首次写响应状态行时调用，与 Node onSend 时机一致。
+	CacheStatus cachestatus.Provider
 }
 
 // FileOut 下载接缝的返回值（spec/05）：ContentType 缺省 application/octet-stream，
@@ -127,6 +131,9 @@ func New(mux *http.ServeMux, st *gostore.Store, opts Options) error {
 		return fmt.Errorf("storeapi.New 需要 store（go-store 实例，须已 register）")
 	}
 	opts = normalizeOptions(opts)
+	if err := assertSecureConfig(st, opts.ContextProvider); err != nil {
+		return err
+	}
 	prefix := strings.TrimSuffix(opts.Prefix, "/")
 
 	names, err := resolveResourceNames(st, opts)
@@ -157,19 +164,23 @@ func registerResource(mux *http.ServeMux, st *gostore.Store, opts Options, prefi
 
 	handler := func(serve func(w http.ResponseWriter, r *http.Request, ctx *gostore.Context)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			// spec/04：provider 错误优先分类（403/401），之后业务错误走各自映射。
-			// （资源防御无需显式守卫：本适配器按已知资源注册具体路由，未注册名
-			// 天然 404——与 rust 版通配路由 {resource} 需 RESOURCE_NOT_FOUND 守卫的形态不同。）
-			ctx := (*gostore.Context)(nil)
-			if opts.ContextProvider != nil {
-				c, err := opts.ContextProvider(r)
-				if err != nil {
-					writeError(w, mapContextError(err))
-					return
+			serveWithHeaders(w, r, opts, func(w http.ResponseWriter, r *http.Request) {
+				// spec/04：provider 错误优先分类（403/401），之后业务错误走各自映射。
+				ctx := (*gostore.Context)(nil)
+				if opts.ContextProvider != nil {
+					c, err := opts.ContextProvider(r)
+					if err != nil {
+						writeError(w, mapContextError(err))
+						return
+					}
+					ctx = c
+					r = r.WithContext(gostore.WithContext(r.Context(), ctx))
+					if hw, ok := w.(*headerWriter); ok {
+						hw.request = r
+					}
 				}
-				ctx = c
-			}
-			serve(w, r, ctx)
+				serve(w, r, ctx)
+			})
 		}
 	}
 

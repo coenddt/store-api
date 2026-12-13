@@ -6,7 +6,10 @@ package storeapi
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 
 	gostore "github.com/coenddt/go-store"
@@ -44,9 +47,40 @@ func fileNotConfigured(msg string) error {
 // PermissionError ⇒ 403（RBAC 拒绝，与业务权限拒绝同一语义）；其余 ⇒ 401 CONTEXT_ERROR。
 // go-store 的 PermissionError 判定按 core 的稳定前缀 ERR_PERMISSION:（core command/mod.rs：
 // 「Host 按前缀识别，不对中文文案做脆弱匹配」——即 Go 侧的错误类型判定依据）。
+// assertSecureConfig mirrors Node storeApiPlugin: fail startup when context is
+// mandatory but no request identity provider was configured.
+func assertSecureConfig(st *gostore.Store, provider any) error {
+	if st == nil || !isNilErrorProvider(provider) {
+		return nil
+	}
+	required, err := st.RequireContext()
+	if err != nil {
+		return fmt.Errorf("storeapi.New 读取 requireContext 失败: %w", err)
+	}
+	if required {
+		return errors.New("ERR_SECURE_CONFIG: 宿主已开启上下文强制（fail-secure）但未配置 ContextProvider；" +
+			"请注入从请求解析身份的 ContextProvider（spec/04-context.md），" +
+			"无需鉴权的内部服务请显式 SetRequireContext(false) 后再装配")
+	}
+	return nil
+}
+
+func isNilErrorProvider(provider any) bool {
+	if provider == nil {
+		return true
+	}
+	value := reflect.ValueOf(provider)
+	switch value.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Ptr, reflect.Slice:
+		return value.IsNil()
+	default:
+		return false
+	}
+}
+
 func mapContextError(err error) error {
 	if isPermissionError(err) {
-		return &adapterError{permCode(err), err.Error(), http.StatusForbidden}
+		return &adapterError{permissionResponseCode(err), err.Error(), http.StatusForbidden}
 	}
 	msg := ""
 	if err != nil {
@@ -57,13 +91,53 @@ func mapContextError(err error) error {
 
 // isPermissionError 按稳定前缀判定（core ERR_PERM_PREFIX 契约），禁按文案匹配。
 func isPermissionError(err error) bool {
-	return err != nil && strings.HasPrefix(err.Error(), "ERR_PERMISSION:")
+	if err == nil {
+		return false
+	}
+	if named, ok := hostErrorName(err); ok && named == "PermissionError" {
+		return true
+	}
+	return strings.HasPrefix(err.Error(), "ERR_PERMISSION:")
+}
+
+func hostErrorCode(err error) (string, bool) {
+	var coded interface{ ErrorCode() string }
+	if errors.As(err, &coded) && coded.ErrorCode() != "" {
+		return coded.ErrorCode(), true
+	}
+	return "", false
+}
+
+func hostErrorName(err error) (string, bool) {
+	var named interface{ ErrorName() string }
+	if errors.As(err, &named) && named.ErrorName() != "" {
+		return named.ErrorName(), true
+	}
+	return "", false
+}
+
+func storeErrorCode(err error) string {
+	var coded interface{ ErrorCode() string }
+	if errors.As(err, &coded) && coded.ErrorCode() != "" {
+		return coded.ErrorCode()
+	}
+	if named, ok := hostErrorName(err); ok {
+		return named
+	}
+	return "ERR_PERMISSION"
 }
 
 // isNoContextError 判定 requireContext 开启且 ctx 缺失（core 稳定前缀 ERR_NO_CONTEXT:）。
 // 与 isPermissionError 同构（core 类型级契约），同属权限类 ⇒ 403。
 func isNoContextError(err error) bool {
-	return err != nil && strings.HasPrefix(err.Error(), "ERR_NO_CONTEXT:")
+	if err == nil {
+		return false
+	}
+	var coded interface{ ErrorCode() string }
+	if errors.As(err, &coded) && coded.ErrorCode() == "no_context" {
+		return true
+	}
+	return strings.HasPrefix(err.Error(), "ERR_NO_CONTEXT:")
 }
 
 // gqlParsePrefix GQL 解析失败的稳定前缀（core pipeline/parse.rs；spec/03 v1 修订：
@@ -85,6 +159,9 @@ func isNotFoundError(err error) bool {
 	if err == nil {
 		return false
 	}
+	if code, ok := hostErrorCode(err); ok && (code == "not_found" || code == "ERR_NOT_FOUND") {
+		return true
+	}
 	s := err.Error()
 	return s == "ERR_NOT_FOUND" || strings.HasPrefix(s, "ERR_NOT_FOUND:")
 }
@@ -97,16 +174,12 @@ func isResourceNotFoundError(err error) bool {
 	return err != nil && strings.HasPrefix(err.Error(), resourceNotFoundPrefix)
 }
 
-// permCode 权限错误码：剥离稳定前缀取语义段（如 "无写入权限"），保证 code 非空可判。
-func permCode(err error) string {
-	s := strings.TrimPrefix(err.Error(), "ERR_PERMISSION:")
-	if i := strings.IndexByte(s, ':'); i >= 0 {
-		s = s[:i]
-	}
-	if s == "" {
-		s = "ERR_PERMISSION"
-	}
-	return s
+func permissionResponseCode(err error) string {
+	return responseStoreCode(err)
+}
+
+func responseStoreCode(err error) string {
+	return gostore.StoreErrorCode(err)
 }
 
 // errorPayload 统一错误形态（spec/03）：
@@ -127,14 +200,21 @@ func MapError(err error) (status int, code string, message any) {
 		return http.StatusInternalServerError, "STORE_ERROR", nil
 	case asAdapterError(err, &ae):
 		status, code, message = ae.Status, ae.Code, ae.Message
-	case strings.HasPrefix(err.Error(), "CONTEXT_ERROR:"):
+	case guardStatus(responseStoreCode(err)) != 0:
+		code = responseStoreCode(err)
+		status, message = guardStatus(code), err.Error()
+	case responseStoreCode(err) == "FST_ERR_CTP_INVALID_JSON_BODY" || responseStoreCode(err) == "FST_ERR_CTP_EMPTY_JSON_BODY":
+		status, code, message = http.StatusBadRequest, "INVALID_BODY", err.Error()
+	case responseStoreCode(err) == "FST_ERR_CTP_BODY_TOO_LARGE":
+		status, code, message = http.StatusRequestEntityTooLarge, "UPLOAD_TOO_LARGE", err.Error()
+	case responseStoreCode(err) == "CONTEXT_ERROR" || strings.HasPrefix(err.Error(), "CONTEXT_ERROR:"):
 		status, code, message = http.StatusUnauthorized, "CONTEXT_ERROR", strings.TrimPrefix(err.Error(), "CONTEXT_ERROR:")
 	case isPermissionError(err):
-		status, code, message = http.StatusForbidden, permCode(err), err.Error()
+		status, code, message = http.StatusForbidden, permissionResponseCode(err), err.Error()
 	case isNoContextError(err):
 		// spec/03 判定顺序第 3 层：权限类同档 —— NoContext（core 稳定前缀
 		// ERR_NO_CONTEXT:，machine code `no_context`）⇒ 403，与 PermissionError 同档。
-		status, code, message = http.StatusForbidden, "no_context", err.Error()
+		status, code, message = http.StatusForbidden, permissionResponseCode(err), err.Error()
 	case isGqlParseError(err):
 		// spec/03 判定顺序第 3 层：GQL 解析失败 → 400 GQL_PARSE（message 剥前缀取原文）
 		status, code, message = http.StatusBadRequest, "GQL_PARSE", gqlParseMessage(err)
@@ -148,15 +228,31 @@ func MapError(err error) (status int, code string, message any) {
 		status, code, message = http.StatusNotFound, "NOT_FOUND",
 			strings.TrimPrefix(err.Error(), resourceNotFoundPrefix)
 	default:
-		// 其余 store 错误（数据库、连接、方言等）500 透传；message 为空时显式 null
-		status, code = http.StatusInternalServerError, "STORE_ERROR"
-		if err != nil {
-			code, message = splitStoreCode(err.Error())
-		}
+		// Node fallback: err.code → err.name → stable prefix → STORE_ERROR.
+		status = http.StatusInternalServerError
+		code, message = responseStoreCode(err), err.Error()
 	}
 
 	return status, code, message
 }
+
+func guardStatus(code string) int {
+	switch code {
+	case "INVALID_PARAM", "INVALID_BODY", "EMPTY_BODY":
+		return http.StatusBadRequest
+	case "NOT_FOUND":
+		return http.StatusNotFound
+	case "UPLOAD_TOO_LARGE":
+		return http.StatusRequestEntityTooLarge
+	case "UPLOAD_NOT_CONFIGURED", "FILE_NOT_CONFIGURED":
+		return http.StatusNotImplemented
+	default:
+		return 0
+	}
+}
+
+// WriteError exposes the single REST error envelope to endpoint/gateway hosts.
+func WriteError(w http.ResponseWriter, err error) { writeError(w, err) }
 
 // writeError 单一错误出口（spec/03）。
 func writeError(w http.ResponseWriter, err error) {
@@ -174,9 +270,9 @@ func splitStoreCode(s string) (string, any) {
 	for _, prefix := range []string{"ERR_PERMISSION:", "ERR_NO_CONTEXT:", "ERR_TEXT2QUERY:"} {
 		if strings.HasPrefix(s, prefix) {
 			rest := strings.TrimPrefix(s, prefix)
-			code := strings.TrimSuffix(prefix, ":")
-			if i := strings.IndexByte(rest, ':'); i >= 0 && len(rest) > i+1 {
-				code, rest = rest[:i], rest[i+1:]
+			code, _ := gostore.StableStoreCode(s)
+			if i := strings.IndexByte(rest, ':'); i >= 0 && rest[:i] != "" {
+				rest = rest[i+1:]
 			}
 			return code, rest
 		}

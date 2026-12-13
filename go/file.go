@@ -7,6 +7,7 @@
 package storeapi
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -113,6 +114,9 @@ func serveUpload(
 		writeError(w, tooLarge(fmt.Sprintf("上传字节体 %d 字节超过上限 %d 字节", len(body), limit)))
 		return
 	}
+	// The size guard consumes the stream; restore the exact validated bytes so
+	// the injected resolver receives the request body rather than EOF.
+	r.Body = io.NopCloser(bytes.NewReader(body))
 
 	fp, err := fieldPathOf(r, opts.FileField, allowed)
 	if err != nil {
